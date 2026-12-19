@@ -1,0 +1,331 @@
+name: Release ArkDock
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a verified release and update the public feed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: arkdock-release-${{ inputs.publish || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  harmonyos:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/harmonyos-hap.yml
+    with:
+      release_tag: ''
+
+  desktop:
+    if: github.ref == 'refs/heads/main'
+    name: ${{ matrix.target_triple }}
+    timeout-minutes: 60
+    env:
+      ARKDOCK_STATIC_OPENSSL: '1'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "app,dmg"
+            target_triple: "aarch64-apple-darwin"
+            osx_arch: "arm64"
+          - platform: macos-15-intel
+            args: "app,dmg"
+            target_triple: "x86_64-apple-darwin"
+            osx_arch: "x86_64"
+          - platform: windows-latest
+            args: "nsis"
+            target_triple: "x86_64-pc-windows-msvc"
+            osx_arch: ""
+          - platform: ubuntu-24.04
+            args: "appimage,deb"
+            target_triple: "x86_64-unknown-linux-gnu"
+            osx_arch: ""
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Extract verified HDC files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/fetch_hdc.py
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target/release/deps
+            desktop/src-tauri/target/release/.fingerprint
+            desktop/src-tauri/target/release/build
+          key: rust-${{ matrix.target_triple }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target_triple }}
+
+      - name: Install macOS OpenSSL 3
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libudev-dev librsvg2-dev patchelf libssl-dev zlib1g-dev cmake ninja-build
+
+      - name: Extract verified Windows OpenSSL development files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $url = "https://slproweb.com/download/Win64OpenSSL-3_5_10.exe"
+          curl.exe -fsSL --retry 4 "$url" -o openssl.exe
+          $digest = "82b2733923963de7082a91d81500f9554b9eb892d80a31a2d7e5cb82ba5dbbdc"
+          if ((Get-FileHash openssl.exe).Hash -ne $digest) { throw "Invalid OpenSSL archive" }
+          $argsList = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=C:\ssl-extract"
+          $extract = Start-Process .\openssl.exe -ArgumentList $argsList -Wait -PassThru
+          if ($extract.ExitCode) { throw "OpenSSL extraction returned $($extract.ExitCode)" }
+          $locations = @("C:\ssl-extract", "C:\Program Files\OpenSSL*")
+          $header = Get-ChildItem $locations -Filter evp.h -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (!$header) { throw "Missing OpenSSL development headers" }
+          $root = $header.Directory.Parent.Parent.FullName
+          $libs = Get-ChildItem "$root\lib" -Recurse -Filter "*_static.lib"
+          Get-ChildItem "$root\lib" -Recurse -Filter "*.lib" | Select-Object -Expand FullName
+          foreach ($name in "libssl", "libcrypto") {
+            $lib = $libs | Where-Object {
+              $_.Name -eq "${name}_static.lib" -and $_.Directory.Name -eq "MD"
+            } | Select-Object -First 1
+            if (!$lib) { throw "Missing $name for x64 MD" }
+            Copy-Item $lib.FullName "$root\lib\$name.lib" -Force
+          }
+          "OPENSSL_ROOT_DIR=$root" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Build arkdock-core-cli sidecar (macOS)
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          cmake -S core -B core/build-ci -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}
+          cmake --build core/build-ci -j
+          mkdir -p desktop/src-tauri/binaries
+          cp core/build-ci/arkdock_core_cli "desktop/src-tauri/binaries/arkdock-core-cli-${{ matrix.target_triple }}"
+          chmod +x "desktop/src-tauri/binaries/arkdock-core-cli-${{ matrix.target_triple }}"
+
+      - name: Build arkdock-core-cli sidecar (Linux)
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          cmake -S core -B core/build-ci -DCMAKE_BUILD_TYPE=Release
+          cmake --build core/build-ci -j
+          mkdir -p desktop/src-tauri/binaries
+          cp core/build-ci/arkdock_core_cli "desktop/src-tauri/binaries/arkdock-core-cli-${{ matrix.target_triple }}"
+          chmod +x "desktop/src-tauri/binaries/arkdock-core-cli-${{ matrix.target_triple }}"
+
+      - name: Build arkdock-core-cli sidecar (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          cmake -S core -B core/build-ci -A x64 -DOPENSSL_USE_STATIC_LIBS=TRUE -DARKDOCK_BUILD_TESTS=OFF -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR"
+          cmake --build core/build-ci --config Release --parallel
+          New-Item -ItemType Directory -Force -Path desktop/src-tauri/binaries | Out-Null
+          Copy-Item core/build-ci/Release/arkdock_core_cli.exe "desktop/src-tauri/binaries/arkdock-core-cli-${{ matrix.target_triple }}.exe"
+
+      - name: Prepare native HDC
+        shell: bash
+        run: bash scripts/prepare_hdc.sh
+
+      - name: Compile native signer before packaging
+        shell: bash
+        run: |
+          build="desktop/src-tauri/target/cmake-hapsigner/${{ matrix.target_triple }}"
+          opts=(-DCMAKE_BUILD_TYPE=Release -DARKDOCK_STATIC_OPENSSL=ON)
+          case "$RUNNER_OS" in
+            Windows) opts+=(-A x64 "-DOPENSSL_ROOT_DIR=$OPENSSL_ROOT_DIR") ;;
+            macOS) opts+=(-DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }}) ;;
+            Linux) opts+=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++) ;;
+          esac
+          cmake -S poc/poc2-hap-resigner -B "$build" "${opts[@]}"
+          cmake --build "$build" --config Release --target arkdock-hapsigner --parallel 4
+      - name: Wait for the HAP from this run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p desktop/src-tauri/resources/mobile
+          path="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for i in {1..90}; do
+            if gh api "$path/artifacts" --jq '.artifacts[].name' | grep -Fxq "arkdock-hap-$GITHUB_SHA"; then
+              break
+            fi
+            state=$(gh api "$path/jobs" --jq '.jobs[]|select(.name|contains("validate-hap"))|.conclusion')
+            if [[ "$state" == failure || "$state" == cancelled ]]; then exit 1; fi
+            sleep 15
+          done
+      - uses: actions/download-artifact@v8
+        with:
+          name: arkdock-hap-${{ github.sha }}
+          path: desktop/src-tauri/resources/mobile
+      - name: Build desktop installers
+        working-directory: desktop
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun run tauri build --config src-tauri/tauri.portable.json --bundles ${{ matrix.args }}
+
+      - name: Collect release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          python scripts/check_release_paths.py desktop/src-tauri/binaries/arkdock-* \
+            "desktop/src-tauri/target/release/arkdock-desktop$suffix"
+          mkdir dist
+          bundle=desktop/src-tauri/target/release/bundle
+          case "$RUNNER_OS" in
+            macOS)
+              app="$bundle/macos/ArkDock.app"
+              env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin \
+                "$app/Contents/Resources/resources/hdc-runtime/hdc" -v
+              env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin OPENSSL_MODULES="$RUNNER_TEMP/no-ossl-modules" \
+                "$app/Contents/MacOS/arkdock-hapsigner" bench-selfsign \
+                "$RUNNER_TEMP/bench-mac" \
+                "$app/Contents/Resources/resources/mobile/arkdock-mobile-unsigned.hap" \
+                dev.arkdock.tst
+              tar -czf "dist/ArkDock-${{ matrix.osx_arch }}.app.tar.gz" -C "$bundle/macos" ArkDock.app
+              cp "$bundle"/dmg/*.dmg dist/
+              ;;
+            Windows)
+              cp "$bundle"/nsis/*setup.exe dist/
+              mkdir -p "$RUNNER_TEMP/bench-win"
+              win_sys="${SYSTEMROOT:-C:\\Windows}"
+              win_bench="$(cygpath -w "$RUNNER_TEMP/bench-win")"
+              win_hap="$(cygpath -w "$PWD/desktop/src-tauri/resources/mobile/arkdock-mobile-unsigned.hap")"
+              env -i SYSTEMROOT="$win_sys" WINDIR="$win_sys" TEMP="$win_bench" TMP="$win_bench" \
+                "$PWD/desktop/src-tauri/resources/hdc-runtime/hdc.exe" -v
+              env -i SYSTEMROOT="$win_sys" WINDIR="$win_sys" \
+                "$PWD/desktop/src-tauri/binaries/arkdock-core-cli-${{ matrix.target_triple }}.exe" \
+                inspect-hap "$win_hap"
+              env -i SYSTEMROOT="$win_sys" WINDIR="$win_sys" TEMP="$win_bench" TMP="$win_bench" OPENSSL_MODULES="$win_bench\\no-ossl-modules" \
+                "$PWD/desktop/src-tauri/binaries/arkdock-hapsigner-${{ matrix.target_triple }}.exe" \
+                bench-selfsign "$win_bench" "$win_hap" dev.arkdock.tst
+              ;;
+            Linux)
+              cp "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage dist/
+              dpkg-deb -x dist/*.deb "$RUNNER_TEMP/installed"
+              tool="$(find "$RUNNER_TEMP/installed" -path '*/hdc-runtime/hdc' -print -quit)"
+              env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin "$tool" -v
+              env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin OPENSSL_MODULES="$RUNNER_TEMP/no-ossl-modules" \
+                "$PWD/desktop/src-tauri/binaries/arkdock-hapsigner-${{ matrix.target_triple }}" \
+                bench-selfsign "$RUNNER_TEMP/bench-linux" \
+                "$PWD/desktop/src-tauri/resources/mobile/arkdock-mobile-unsigned.hap" \
+                dev.arkdock.tst
+              ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.target_triple }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [harmonyos, desktop]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: oven-sh/setup-bun@v2
+      - name: Validate code and prepare signing tools
+        run: |
+          bun run scripts/generate_device_art.mjs --check
+          bun test desktop/tests
+          bun run scripts/test_mobile_store.ts
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+          cd desktop
+          bun install --frozen-lockfile --ignore-scripts
+      - name: Sign verified build outputs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          cd desktop
+          version=$(jq -r .version package.json)
+          for file in ../artifacts/*.{app.tar.gz,AppImage,exe}; do
+            bun run tauri signer sign --app-version "$version" "$file"
+          done
+      - name: Check signatures and prepare manifest
+        run: |
+          set -euo pipefail
+          jq -r '.plugins.updater.pubkey' desktop/src-tauri/tauri.conf.json |
+            base64 -d > "$RUNNER_TEMP/update.pub"
+          for sig in artifacts/*.sig; do
+            base64 -d "$sig" > "$RUNNER_TEMP/update.minisig"
+            minisign -Vm "${sig%.sig}" -p "$RUNNER_TEMP/update.pub" -x "$RUNNER_TEMP/update.minisig"
+          done
+          bun run scripts/preview_release.ts artifacts --generate
+          (cd artifacts && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-release
+          path: artifacts/*
+          compression-level: 0
+          retention-days: 2
+      - name: Publish candidate and update feed
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v$(jq -r .version desktop/package.json)
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          release_flags=()
+          if [[ "$tag" == *-rc.* ]]; then
+            release_flags+=(--prerelease)
+          fi
+          gh release create "$tag" artifacts/* --target "$GITHUB_SHA" "${release_flags[@]}" \
+            --title "ArkDock 方舟坞 $tag" --notes-file .github/release-notes.md
+          path=updates/preview.json
+          args=()
+          if git ls-files --error-unmatch "$path" >/dev/null 2>&1; then
+            args=(-f "sha=$(git rev-parse "HEAD:$path")")
+          fi
+          gh api -X PUT "$repo/contents/$path" "${args[@]}" \
+            -f message="chore(release): publish $tag update manifest" \
+            -f content="$(base64 -w0 "$path")" --silent
+          gh release download "$tag" -D "$RUNNER_TEMP/published"
+          bun run scripts/preview_release.ts "$RUNNER_TEMP/published" "$tag"
+          url="$(jq -r '.plugins.updater.endpoints[0]' desktop/src-tauri/tauri.conf.json)"
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors "$url?release=$tag" | cmp - "$path"

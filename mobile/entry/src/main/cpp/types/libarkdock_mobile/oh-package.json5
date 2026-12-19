@@ -1,0 +1,6 @@
+{
+  "name": "libarkdock_mobile.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "ArkDock HarmonyOS NEXT NAPI Core Bridge"
+}

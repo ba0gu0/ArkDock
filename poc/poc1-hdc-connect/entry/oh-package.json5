@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "ArkDock PoC-1 entry module",
+  "main": "",
+  "author": "ArkDock",
+  "license": "MIT",
+  "dependencies": {
+    "libpoc1probe.so": "file:./src/main/cpp/types/libpoc1probe"
+  }
+}

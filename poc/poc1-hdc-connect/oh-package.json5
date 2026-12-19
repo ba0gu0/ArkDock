@@ -1,0 +1,6 @@
+{
+  "modelVersion": "6.0.1",
+  "description": "ArkDock PoC-1 minimal sandbox TCP & hdcd connectivity probe",
+  "dependencies": {},
+  "devDependencies": {}
+}

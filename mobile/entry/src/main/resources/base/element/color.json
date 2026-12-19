@@ -1,0 +1,30 @@
+{
+  "color": [
+    { "name": "start_window_background", "value": "#F3F6FB" },
+    { "name": "bg_page", "value": "#F3F6FB" },
+    { "name": "bg_card", "value": "#FFFFFF" },
+    { "name": "bg_surface", "value": "#EDF1F7" },
+    { "name": "bg_input", "value": "#F1F3F6" },
+    { "name": "text_primary", "value": "#0F172A" },
+    { "name": "text_secondary", "value": "#475569" },
+    { "name": "text_muted", "value": "#596C85" },
+    { "name": "brand", "value": "#1559D9" },
+    { "name": "brand_soft", "value": "#EAF1FF" },
+    { "name": "border_subtle", "value": "#E2E7EE" },
+    { "name": "danger", "value": "#C81E1E" },
+    { "name": "danger_soft", "value": "#FEF2F2" },
+    { "name": "success", "value": "#047857" },
+    { "name": "success_soft", "value": "#ECFDF5" },
+    { "name": "warn", "value": "#B45309" },
+    { "name": "warn_soft", "value": "#FFFBEB" },
+    { "name": "toast_bg", "value": "#FFFFFF" },
+    { "name": "toast_border", "value": "#DCE3EE" },
+    { "name": "toast_text", "value": "#0F172A" },
+    { "name": "primary_fill", "value": "#1559D9" },
+    { "name": "hero_start", "value": "#216AEB" },
+    { "name": "hero_end", "value": "#174AC1" },
+    { "name": "on_hero", "value": "#E0EEFF" },
+    { "name": "hero_button", "value": "#30FFFFFF" },
+    { "name": "hero_divider", "value": "#40FFFFFF" }
+  ]
+}

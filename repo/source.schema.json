@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ArkDock Open-Source Repository Index",
+  "type": "object",
+  "required": ["schemaVersion", "repoName", "updatedAt", "apps"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "enum": [1, 2] },
+    "repoName": { "type": "string", "minLength": 1 },
+    "repoUrl": { "type": "string" },
+    "description": { "type": "string" },
+    "updatedAt": { "type": "integer" },
+    "categories": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "originalBundleName",
+          "versionName",
+          "versionCode",
+          "minApiVersion",
+          "signCompatibility"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "category": { "type": "string", "minLength": 1 },
+          "categories": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "originalBundleName": { "type": "string", "minLength": 3 },
+          "summary": { "type": "string" },
+          "sourceRepo": { "type": "string" },
+          "sourceUrl": { "type": "string" },
+          "license": { "type": "string" },
+          "versionName": { "type": "string" },
+          "versionCode": { "type": "integer", "minimum": 1 },
+          "minApiVersion": { "type": "integer", "minimum": 12 },
+          "signCompatibility": {
+            "type": "string",
+            "enum": ["full", "trimmed", "manual_acl"]
+          },
+          "hasNativeSo": { "type": "boolean" },
+          "requiredAclPermissions": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "aclNote": { "type": "string" },
+          "changelog": { "type": "string" },
+          "hapUrl": { "type": "string" },
+          "sha256": { "type": "string" },
+          "sizeBytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

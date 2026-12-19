@@ -1,0 +1,46 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "macos-release",
+      "displayName": "macOS PC Edition (arm64/x64)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-mac",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ARKDOCK_BUILD_CLI": "ON"
+      }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux PC Edition (x86_64/arm64)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-linux",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ARKDOCK_BUILD_CLI": "ON"
+      }
+    },
+    {
+      "name": "windows-msvc-x64",
+      "displayName": "Windows PC Edition (MSVC x64 + vcpkg OpenSSL/zlib)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build-win64",
+      "cacheVariables": {
+        "ARKDOCK_BUILD_CLI": "ON"
+      }
+    },
+    {
+      "name": "ohos-arm64",
+      "displayName": "HarmonyOS NEXT Native (arm64-v8a)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-ohos-arm64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "OHOS_ARCH": "arm64-v8a",
+        "ARKDOCK_BUILD_CLI": "ON"
+      }
+    }
+  ]
+}

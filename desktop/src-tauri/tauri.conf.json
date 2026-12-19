@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ArkDock",
+  "version": "2.0.0-rc.2",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc0MDRFRDREQzA1QkQ3NUIKUldSYjExdkFUZTBFZExHaHBXTlRkL0RZU1pOZEYwQ0pkc1p5and6TExYK3VGQkVyeFV6K2pETk4K",
+      "endpoints": ["https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json"]
+    }
+  },
+  "identifier": "dev.arkdock.desktop",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ArkDock 方舟坞",
+        "width": 1160,
+        "height": 760,
+        "minWidth": 820,
+        "minHeight": 600,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "macOS": { "minimumSystemVersion": "11.0" },
+    "targets": "all",
+    "externalBin": [
+      "binaries/arkdock-hapsigner",
+      "binaries/arkdock-core-cli"
+    ],
+    "resources": [
+      "resources/toolchains/OpenHarmonyApplication.pem",
+      "resources/mobile/*"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "arkdock-desktop",
+  "private": true,
+  "version": "2.0.0-rc.2",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:tauri": "tauri dev",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build && bun patch-html.mjs",
+    "build:app": "tauri build",
+    "build:release": "../scripts/package_release.sh",
+    "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "test:rust": "cargo test --offline --manifest-path src-tauri/Cargo.toml",
+    "verify": "../scripts/verify_all.sh",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}

@@ -1,0 +1,126 @@
+name: Build or verify HarmonyOS App
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Verify an existing release HAP. Leave empty to build with the Linux SDK."
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate-hap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the candidate from this repository
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          mkdir -p "$RUNNER_TEMP/hap"
+          gh release download "$TAG" --pattern 'arkdock-mobile-unsigned.hap*' -D "$RUNNER_TEMP/hap"
+          cd "$RUNNER_TEMP/hap"
+          grep -Ex '[0-9a-f]{64}  arkdock-mobile-unsigned\.hap' arkdock-mobile-unsigned.hap.sha256 |
+            sha256sum --check -
+
+      - uses: ErBWs/setup-ohos@4dbb63025116eb6165ceac58a4bf47cbdc5ac721
+        if: inputs.release_tag == ''
+        with:
+          version: '26.0.1.450'
+
+      - uses: actions/setup-node@v6
+        if: inputs.release_tag == ''
+        with:
+          node-version: '24.14.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v6
+        if: inputs.release_tag == ''
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/cache@v4
+        if: inputs.release_tag == ''
+        with:
+          path: ${{ runner.temp }}/openssl-ohos
+          key: ohos-arm64-26.0.1.450-${{ hashFiles('scripts/build_mobile_native.sh') }}
+
+      - name: Build the unsigned entry module
+        if: inputs.release_tag == ''
+        env:
+          HAP_BUILD_MODE: release
+          ARKDOCK_OHOS_OPENSSL: ${{ runner.temp }}/openssl-ohos
+        run: |
+          set -euo pipefail
+          export DEVECO_SDK_HOME="$HOS_SDK_HOME"
+          node --version
+          ohpm --version
+          (cd mobile && hvigorw -v)
+          bash scripts/build_mobile_native.sh
+          bash mobile/build.sh hap
+
+      - name: Check HAP payload and generate checksum
+        run: |
+          set -euo pipefail
+          if [[ ! -e "$RUNNER_TEMP/hap/arkdock-mobile-unsigned.hap" ]]; then
+            mkdir -p "$RUNNER_TEMP/hap"
+            cp mobile/entry/build/default/outputs/default/entry-default-unsigned.hap \
+              "$RUNNER_TEMP/hap/arkdock-mobile-unsigned.hap"
+          fi
+          python3 scripts/check_release_paths.py "$RUNNER_TEMP/hap/arkdock-mobile-unsigned.hap"
+          cp mobile/AppScope/app.json5 "$RUNNER_TEMP/expected.json"
+          cd "$RUNNER_TEMP/hap"
+          python3 - <<'PY'
+          import json
+          from zipfile import ZipFile
+
+          with ZipFile("arkdock-mobile-unsigned.hap") as hap:
+              if hap.testzip() is not None:
+                  raise SystemExit("Corrupted HAP")
+              app = json.loads(hap.read("module.json"))["app"]
+              if app["bundleName"] != "dev.arkdock.app" or app["buildMode"] != "release" or app.get("debug"):
+                  raise SystemExit("Unexpected bundle or build mode")
+              with open("../expected.json", encoding="utf8") as manifest:
+                  expected = json.load(manifest)["app"]
+              for key in ("versionCode", "versionName"):
+                  if app[key] != expected[key]:
+                      raise SystemExit("HAP version differs from the source")
+              if not hap.getinfo("ets/modules.abc").file_size:
+                  raise SystemExit("Empty ArkTS bytecode")
+              for name in ("libarkdock_mobile.so", "libpoc1probe.so"):
+                  with hap.open("libs/arm64-v8a/" + name) as lib:
+                      header = lib.read(20)
+                  if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00":
+                      raise SystemExit(f"{name} is not an AArch64 ELF")
+              print("Verified", app["bundleName"], app["versionName"], app["compileSdkVersion"])
+          PY
+          sha256sum arkdock-mobile-unsigned.hap > arkdock-mobile-unsigned.hap.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arkdock-hap-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/hap/arkdock-mobile-unsigned.hap
+            ${{ runner.temp }}/hap/arkdock-mobile-unsigned.hap.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

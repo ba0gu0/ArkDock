@@ -1,0 +1,34 @@
+[package]
+name = "arkdock-desktop"
+version = "2.0.0-rc.2"
+edition = "2021"
+
+[lib]
+name = "arkdock_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["image-png"] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+if-addrs = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+poc3-deveco-cert-extractor = { path = "../../poc/poc3-deveco-cert-extractor" }
+
+[dev-dependencies]
+base64 = "0.21.7"
+minisign-verify = "0.3.2"
+
+[features]
+preview-smoke = ["tauri/test"]
+custom-protocol = ["tauri/custom-protocol"]

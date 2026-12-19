@@ -1,0 +1,10 @@
+{
+  "name": "entry",
+  "version": "2.0.0",
+  "description": "ArkDock HarmonyOS NEXT Entry Module",
+  "main": "",
+  "dependencies": {
+    "libarkdock_mobile.so": "file:./src/main/cpp/types/libarkdock_mobile",
+    "libpoc1probe.so": "file:./src/main/cpp/types/libpoc1probe"
+  }
+}

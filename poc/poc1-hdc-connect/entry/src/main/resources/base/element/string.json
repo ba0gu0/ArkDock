@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "ArkDock PoC-1 sandbox network probe"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "PoC-1 main ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "ArkDock PoC1"
+    }
+  ]
+}
