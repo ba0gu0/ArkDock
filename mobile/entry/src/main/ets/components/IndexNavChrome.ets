@@ -35,39 +35,55 @@ struct TabButton {
   onSelect: () => void = () => {};
 
   build() {
-    Column({ space: 3 }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        Row() {
-          SymbolGlyph(tabGlyph(this.idx, this.active))
-            .fontSize(21)
-            .fontColor([this.active ? $r('app.color.brand') : $r('app.color.text_secondary')])
+    Column() {
+      Column({ space: 2 }) {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Row() {
+            SymbolGlyph(tabGlyph(this.idx, this.active))
+              .fontSize(21)
+              .fontColor([this.active ? $r('app.color.brand') : $r('app.color.text_secondary')])
+          }
+          .width(this.rail ? 48 : 34)
+          .height(this.rail ? (this.compact ? 26 : 30) : 24)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(15)
+          .backgroundColor(this.rail && this.active ? $r('app.color.brand_soft') : Color.Transparent)
+          if (this.idx === 0 && this.count > 0) {
+            Text(this.count > 99 ? '99+' : this.count.toLocaleString())
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .backgroundColor($r('app.color.danger'))
+              .constraintSize({ minWidth: 16 })
+              .height(16)
+              .padding({ left: 4, right: 4 })
+              .borderRadius(8)
+              .textAlign(TextAlign.Center)
+              .margin({ right: -7, top: -3 })
+          }
         }
-        .width(48).height(this.compact ? 26 : 30)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(15)
-        .backgroundColor(this.active ? $r('app.color.brand_soft') : Color.Transparent)
-        if (this.idx === 0 && this.count > 0) {
-          Text(this.count > 99 ? '99+' : this.count.toLocaleString())
-            .fontSize(10)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Color.White)
-            .backgroundColor($r('app.color.danger'))
-            .constraintSize({ minWidth: 16 })
-            .height(16)
-            .padding({ left: 4, right: 4 })
-            .borderRadius(8)
-            .textAlign(TextAlign.Center)
-            .margin({ right: -5 })
-        }
+        Text(tabLabel(this.idx))
+          .fontSize(11.5)
+          .fontWeight(this.active ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.active ? $r('app.color.brand') : $r('app.color.text_secondary'))
       }
-      Text(tabLabel(this.idx))
-        .fontSize(12)
-        .fontWeight(this.active ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.active ? $r('app.color.brand') : $r('app.color.text_secondary'))
+      .width(this.rail ? 70 : '94%')
+      .height(this.rail ? (this.compact ? 47 : 60) : 52)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(this.rail ? 14 : 26)
+      .backgroundColor(!this.rail && this.active ? $r('app.color.glass_active_bg') : Color.Transparent)
+      .border(!this.rail && this.active
+        ? { width: 1, radius: 26, color: $r('app.color.glass_active_border') }
+        : { width: 0, radius: 26, color: Color.Transparent })
+      .shadow(!this.rail && this.active
+        ? { radius: 12, color: $r('app.color.glass_active_shadow'), offsetX: 0, offsetY: 2 }
+        : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      .animation({ duration: 220, curve: Curve.FastOutSlowIn })
     }
     .width(this.rail ? 70 : '100%')
-    .height(this.compact ? 47 : 60)
+    .height(this.rail ? (this.compact ? 47 : 60) : 60)
     .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
     .accessibilityGroup(true)
     .accessibilityText(tabLabel(this.idx))
     .accessibilityDescription(this.active ? $r('app.string.ui_selected') : $r('app.string.ui_not_selected'))
@@ -80,7 +96,8 @@ export struct SideRailView {
   @Link currentTab: number;
   @Prop queueBadgeCount: number = 0;
   @Prop compact: boolean = false;
-  onOpenSettings: () => void = () => {};
+  @StorageProp('statusBarTop') statusBarTop: number = 0;
+  @StorageProp('navBarBottom') navBarBottom: number = 0;
 
   build() {
     Column({ space: this.compact ? 3 : 6 }) {
@@ -97,23 +114,10 @@ export struct SideRailView {
         })
       })
       Blank()
-      Column({ space: 3 }) {
-        SymbolGlyph($r('sys.symbol.gearshape'))
-          .fontSize(19)
-          .fontColor([$r('app.color.text_muted')])
-        Text($r('app.string.nav_settings'))
-          .fontSize(11)
-          .fontColor($r('app.color.text_secondary'))
-      }
-      .width(64)
-      .height(48)
-      .justifyContent(FlexAlign.Center)
-      .borderRadius(12)
-      .onClick(() => { this.onOpenSettings(); })
-      Blank().height(this.compact ? 4 : 12)
     }
     .width(78)
     .height('100%')
+    .padding({ top: this.statusBarTop, bottom: Math.max(8, this.navBarBottom) })
     .backgroundColor($r('app.color.bg_card'))
     .border({ width: { right: 1 }, color: $r('app.color.border_subtle') })
     .alignItems(HorizontalAlign.Center)
@@ -124,82 +128,38 @@ export struct SideRailView {
 export struct WorkspaceTopBar {
   @Prop rail: boolean = false;
   @Prop currentTab: number = 0;
-  @Prop repoRefreshing: boolean = false;
-  @Prop repoCount: number = 0;
-  onOpenLogModal: () => void = () => {};
-  onCheckUpdates: () => void = () => {};
-  onOpenRepoModal: () => void = () => {};
-  onOpenSettings: () => void = () => {};
+  onOpenXiaoyiHelp: () => void = () => {};
 
   build() {
     Row() {
       if (this.currentTab === 0 && !this.rail) {
-        Image($r('app.media.icon')).objectFit(ImageFit.Contain).width(32).height(32).margin({ right: 10 })
+        Image($r('app.media.icon')).objectFit(ImageFit.Contain).width(30).height(30).margin({ right: 10 })
       }
       Text(tabTitle(this.currentTab))
-        .fontSize(23)
-        .minFontSize(17).maxFontSize(23)
+        .fontSize(22)
+        .minFontSize(17).maxFontSize(22)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
-      Row({ space: 8 }) {
-        if (this.currentTab === 0) {
-          Row() {
-            SymbolGlyph($r('sys.symbol.doc_text'))
-              .fontSize(17)
-              .fontColor([$r('app.color.text_primary')])
-          }
-          .width(44)
-          .height(44)
-          .borderRadius(22)
-          .accessibilityGroup(true)
-          .justifyContent(FlexAlign.Center)
-          .backgroundColor($r('app.color.bg_card'))
-          .border({ width: 1, color: $r('app.color.border_subtle') })
-          .accessibilityText($r('app.string.nav_logs'))
-          .onClick(() => { this.onOpenLogModal(); })
-        }
-        if (this.currentTab === 1) {
-          Button($r('app.string.nav_sources', this.repoCount))
-            .fontSize(13)
-            .height(42)
-            .padding({ left: 10, right: 10 })
-            .backgroundColor(Color.Transparent)
-            .fontColor($r('app.color.brand'))
-            .enabled(!this.repoRefreshing)
-            .onClick(() => { this.onOpenRepoModal(); })
-          Button($r('app.string.store_check'))
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .height(42)
-            .padding({ left: 14, right: 14 })
-            .enabled(!this.repoRefreshing)
-            .backgroundColor($r('app.color.primary_fill'))
-            .fontColor(Color.White)
-            .onClick(() => { this.onCheckUpdates(); })
-        }
-        if (this.currentTab === 3) {
-          Row() {
-            SymbolGlyph($r('sys.symbol.gearshape'))
-              .fontSize(17)
-              .fontColor([$r('app.color.text_primary')])
-          }
-          .width(44)
-          .height(44)
-          .borderRadius(22)
-          .accessibilityGroup(true)
-          .justifyContent(FlexAlign.Center)
-          .backgroundColor($r('app.color.bg_card'))
-          .border({ width: 1, color: $r('app.color.border_subtle') })
-          .accessibilityText($r('app.string.nav_settings'))
-          .onClick(() => { this.onOpenSettings(); })
-        }
+      Row() {
+        Image($r('app.media.xiaoyi_logo'))
+          .width(30)
+          .height(30)
+          .objectFit(ImageFit.Contain)
       }
+      .width(38)
+      .height(38)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(Color.Transparent)
+      .accessibilityGroup(true)
+      .accessibilityText('小艺排错与帮助')
+      .onClick(() => { this.onOpenXiaoyiHelp(); })
     }
     .width('100%')
-    .height(68)
+    .height(56)
     .padding({ left: 18, right: 16 })
     .alignItems(VerticalAlign.Center)
   }
@@ -209,6 +169,7 @@ export struct WorkspaceTopBar {
 export struct BottomNavBar {
   @Link currentTab: number;
   @Prop queueBadgeCount: number = 0;
+  @StorageProp('navBarBottom') navBarBottom: number = 0;
 
   build() {
     Row() {
@@ -222,16 +183,30 @@ export struct BottomNavBar {
       }
       .width('92%')
       .constraintSize({ maxWidth: 420 })
-      .height(68)
-      .padding({ left: 8, right: 8 })
-      .borderRadius(34)
-      .backgroundColor($r('app.color.bg_card'))
-      .border({ width: 1, color: $r('app.color.border_subtle') })
-      .shadow({ radius: 24, color: 'rgba(15, 23, 42, 0.12)', offsetX: 0, offsetY: 8 })
+      .height(66)
+      .padding({ left: 7, right: 7 })
+      .borderRadius(33)
+      .clip(true)
+      .backgroundEffect({
+        radius: 36,
+        saturation: 1.45,
+        brightness: 1.03,
+        color: $r('app.color.glass_dock_bg')
+      })
+      .linearGradient({
+        angle: 180,
+        colors: [
+          [$r('app.color.glass_dock_sheen_top'), 0.0],
+          [$r('app.color.glass_dock_sheen_mid'), 0.48],
+          [$r('app.color.glass_dock_sheen_bottom'), 1.0]
+        ]
+      })
+      .border({ width: 1, radius: 33, color: $r('app.color.glass_dock_border') })
+      .shadow({ radius: 28, color: $r('app.color.glass_dock_shadow'), offsetX: 0, offsetY: 10 })
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
-    .padding({ top: 7, bottom: 12 })
+    .padding({ top: 4, bottom: Math.max(10, this.navBarBottom) })
     .hitTestBehavior(HitTestMode.Transparent)
   }
 }

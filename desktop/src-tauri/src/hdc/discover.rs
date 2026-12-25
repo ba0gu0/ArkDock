@@ -29,21 +29,18 @@ fn parse_ohos_hdc_udp_port(reply: &str) -> Option<u16> {
 fn detect_local_broadcast_addrs() -> Vec<String> {
     let mut addrs = vec!["255.255.255.255:8710".to_string()];
 
-    // macOS 下优先读取真实 Wi-Fi / 有线网卡，跳过 Clash/VPN TUN 虚拟网段 (198.18.0.0/15)
-    #[cfg(target_os = "macos")]
-    {
-        for iface in ["en0", "en1", "en2", "en3", "bridge0"] {
-            if let Ok(out) = Command::new("ipconfig").args(["getifaddr", iface]).output() {
-                if out.status.success() {
-                    let ip_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if let Ok(v4) = ip_str.parse::<std::net::Ipv4Addr>() {
-                        let oct = v4.octets();
-                        if oct[0] != 127 && !(oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) {
-                            let bcast = format!("{}.{}.{}.255:8710", oct[0], oct[1], oct[2]);
-                            if !addrs.contains(&bcast) {
-                                addrs.push(bcast);
-                            }
-                        }
+    // 通过原生 if-addrs 枚举本机物理网卡 IPv4，跳过回环与 Clash/VPN TUN 虚拟网段 (198.18.0.0/15)
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for iface in ifaces {
+            if iface.is_loopback() {
+                continue;
+            }
+            if let std::net::IpAddr::V4(v4) = iface.ip() {
+                let oct = v4.octets();
+                if oct[0] != 127 && !(oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) {
+                    let bcast = format!("{}.{}.{}.255:8710", oct[0], oct[1], oct[2]);
+                    if !addrs.contains(&bcast) {
+                        addrs.push(bcast);
                     }
                 }
             }

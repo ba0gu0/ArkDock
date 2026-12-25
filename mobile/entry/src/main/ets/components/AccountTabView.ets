@@ -24,6 +24,16 @@ export struct AccountTabView {
   @Prop busyOAuth: boolean = false;
   @Prop busyCertRefresh: boolean = false;
   @Prop busyDeviceRefresh: boolean = false;
+  @Prop selfVersionName: string = '2.0.0';
+  @Prop selfUpdateLatest: string = '';
+  @Prop selfUpdateBusy: boolean = false;
+  @Prop themePref: string = 'system';
+  @Prop keepOriginalBundle: boolean = true;
+  @Prop useInstallCache: boolean = true;
+  @Prop cacheTotalLabel: string = '0 KB';
+  @Prop repoCount: number = 1;
+  @StorageProp('navBarBottom') navBarBottom: number = 0;
+  @StorageProp('isWideLayout') isWideLayout: boolean = false;
 
   onChangeOAuthSite: (site: string) => void = () => {};
   onLoginOAuth: () => void = () => {};
@@ -35,10 +45,20 @@ export struct AccountTabView {
   onOpenDesktopSync: () => void = () => {};
   onOpenHdcdConfig: () => void = () => {};
   onOpenRepoModal: () => void = () => {};
-  onOpenSettings: () => void = () => {};
+  onOpenSettingSheet: (sheet: string) => void = () => {};
   onOpenLogConsole: () => void = () => {};
-  onOpenXiaoyiHelp: () => void = () => {};
   onOpenOnboarding: () => void = () => {};
+
+  private themeLabel(): string {
+    if (this.themePref === 'light') return '浅色模式';
+    if (this.themePref === 'dark') return '深色模式';
+    return '跟随系统';
+  }
+
+  private signPolicyLabel(): string {
+    const base = this.keepOriginalBundle ? '保留原包名' : '共存包名';
+    return this.useInstallCache ? `${base} · 复用缓存` : base;
+  }
 
   private avatarInitial(): string {
     const trimmed = (this.accountName || '').trim();
@@ -111,43 +131,65 @@ export struct AccountTabView {
               }
             }
 
-            Column({ space: 3 }) {
-              Text(this.loggedIn ? this.accountName : $r('app.string.account_name'))
-                .fontSize(16)
-                .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.text_primary'))
-                .maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.loggedIn) {
-                Text(this.realName ? $r('app.string.account_verified') : $r('app.string.account_unverified'))
-                  .fontSize(11)
+            Column({ space: 4 }) {
+              Row({ space: 6 }) {
+                Text(this.loggedIn ? this.accountName : $r('app.string.account_name'))
+                  .fontSize(16)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.realName ? $r('app.color.success') : $r('app.color.warn'))
-                  .backgroundColor(this.realName ? $r('app.color.success_soft') : $r('app.color.warn_soft'))
-                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                  .borderRadius(8)
-              }
+                  .fontColor($r('app.color.text_primary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1)
+                if (this.loggedIn) {
+                  Text(this.realName ? $r('app.string.account_verified') : $r('app.string.account_unverified'))
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.realName ? $r('app.color.success') : $r('app.color.warn'))
+                    .backgroundColor(this.realName ? $r('app.color.success_soft') : $r('app.color.warn_soft'))
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(6)
+                    .maxLines(1)
+                }
+              }.width('100%').alignItems(VerticalAlign.Center)
               Text(this.loggedIn && this.accountUserId.length > 0
                 ? $r('app.string.account_uid', this.accountUserId)
                 : $r('app.string.account_note'))
-                .fontSize(12.5)
+                .fontSize(12)
                 .fontColor($r('app.color.text_secondary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .copyOption(CopyOptions.LocalDevice)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
             if (this.busyOAuth) {
-              Button($r('app.string.account_cancel'), { type: ButtonType.Capsule })
-                .fontSize(12)
-                .height(44)
+              Button($r('app.string.account_cancel'), { type: ButtonType.Normal })
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .height(34)
+                .borderRadius(10)
+                .padding({ left: 14, right: 14 })
                 .backgroundColor($r('app.color.danger_soft'))
                 .fontColor($r('app.color.danger'))
                 .onClick(() => { this.onCancelOAuth(); })
-            } else {
-              Button(this.loggedIn ? $r('app.string.account_again') : $r('app.string.account_signin'),
-                { type: ButtonType.Capsule })
-                .fontSize(12)
+            } else if (this.loggedIn) {
+              Button($r('app.string.account_again'), { type: ButtonType.Normal })
+                .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
-                .height(44)
+                .height(34)
+                .constraintSize({ minWidth: 56 })
+                .borderRadius(10)
+                .padding({ left: 14, right: 14 })
+                .backgroundColor($r('app.color.brand_soft'))
+                .fontColor($r('app.color.brand'))
+                .onClick(() => { this.onLoginOAuth(); })
+            } else {
+              Button($r('app.string.account_signin'), { type: ButtonType.Normal })
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .height(34)
+                .constraintSize({ minWidth: 56 })
+                .borderRadius(10)
+                .padding({ left: 14, right: 14 })
                 .backgroundColor($r('app.color.primary_fill'))
                 .fontColor('#FFFFFF')
                 .onClick(() => { this.onLoginOAuth(); })
@@ -287,9 +329,10 @@ export struct AccountTabView {
                     .fontSize(11.5)
                     .fontColor($r('app.color.text_muted'))
                 } else {
-                  Button('删除', { type: ButtonType.Capsule })
+                  Button('删除', { type: ButtonType.Normal })
                     .fontSize(11.5)
                     .height(28)
+                    .borderRadius(8)
                     .backgroundColor($r('app.color.danger_soft'))
                     .fontColor($r('app.color.danger'))
                     .onClick(() => { this.onDeleteCert(cert); })
@@ -376,13 +419,26 @@ export struct AccountTabView {
         .borderRadius(20)
         .backgroundColor($r('app.color.bg_card'))
 
-        // 5. 应用与偏好分组
+        // 5. 应用与偏好分组（每项独立弹出对应单项配置抽屉）
         Column({ space: 0 }) {
-          this.SettingRow('自定义软件源', '管理订阅', false, () => { this.onOpenRepoModal(); })
+          this.SettingRow('软件源配置', `${this.repoCount} 个源`, false, () => { this.onOpenRepoModal(); })
           Divider().color($r('app.color.border_subtle'))
-          this.SettingRow('偏好与缓存管理', '外观 · 缓存', false, () => { this.onOpenSettings(); })
+          this.SettingRow('外观主题', this.themeLabel(), false, () => { this.onOpenSettingSheet('theme'); })
           Divider().color($r('app.color.border_subtle'))
-          this.SettingRow('小艺排错与使用帮助', '拖拽卡片 · 完整手册', false, () => { this.onOpenXiaoyiHelp(); })
+          this.SettingRow('签名与安装策略', this.signPolicyLabel(), false, () => { this.onOpenSettingSheet('sign_policy'); })
+          Divider().color($r('app.color.border_subtle'))
+          this.SettingRow('存储与缓存清理', this.cacheTotalLabel, false, () => { this.onOpenSettingSheet('cache'); })
+          Divider().color($r('app.color.border_subtle'))
+          this.SettingRow(
+            '检查应用更新',
+            this.selfUpdateBusy
+              ? '检查中…'
+              : (this.selfUpdateLatest && this.selfUpdateLatest !== this.selfVersionName
+                ? `可更新 v${this.selfUpdateLatest}`
+                : `v${this.selfVersionName}`),
+            false,
+            () => { this.onOpenSettingSheet('update'); }
+          )
           Divider().color($r('app.color.border_subtle'))
           this.SettingRow('运行日志与诊断', '', false, () => { this.onOpenLogConsole(); })
           if (this.loggedIn) {
@@ -396,7 +452,7 @@ export struct AccountTabView {
         .backgroundColor($r('app.color.bg_card'))
       }
       .width('100%')
-      .padding({ top: 4, bottom: 12 })
+      .padding({ top: 4, bottom: this.isWideLayout ? 16 : 92 + Math.max(10, this.navBarBottom) })
     }
     .width('100%')
     .layoutWeight(1)

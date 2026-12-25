@@ -3,6 +3,7 @@ mod commands;
 mod db;
 mod db_migrate;
 mod deveco;
+mod hap_transfer;
 mod hdc;
 mod lan_net;
 mod lan_pair;
@@ -40,6 +41,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let _ = hdc::RESOURCE_DIR.set(app.path().resource_dir()?);
+            sync_server::set_app_handle(app.handle().clone());
             if is_valid_updater_config(app.config().plugins.0.get("updater")) {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -62,6 +64,9 @@ pub fn run() {
             commands::device::background_discover_wireless,
             commands::store::load_default_source,
             commands::store::refresh_store_sources,
+            commands::store::sync_store_sources,
+            commands::store::fetch_repo_readme,
+            commands::system::open_external_url,
             commands::store::list_repos,
             commands::store::add_repo,
             commands::store::remove_repo,

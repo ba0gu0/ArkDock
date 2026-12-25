@@ -1,6 +1,8 @@
 import { AppLogEntry, CertSlot, ManagedApp, QueueItem, RepoItem, SandboxCacheStats, StoreApp } from '../model/UiModels';
 import { DiagnosticReportService } from '../services/DiagnosticReportService';
+import { IncomingHapGuide } from '../services/LanHapPullService';
 import { DesktopPeerInfo } from '../sync/SyncClient';
+import { IncomingHapModal } from './IncomingHapModal';
 import { SettingsModalView } from './SettingsModalView';
 import { LogConsoleModal } from './LogConsoleModal';
 import { DesktopSyncModal } from './DesktopSyncModal';
@@ -36,6 +38,9 @@ export struct IndexModalStack {
   @Prop showRepoModal: boolean = false;
   @Prop repos: RepoItem[] = [];
   @Prop repoRefreshing: boolean = false;
+  @Prop refreshingRepoId: string = '';
+  @Prop repoSyncNotice: string = '';
+  @Prop repoSyncFailed: boolean = false;
   @Link newRepoName: string;
   @Link newRepoUrl: string;
 
@@ -49,16 +54,29 @@ export struct IndexModalStack {
   @Prop pendingDeleteCert: CertSlot | null = null;
   @Prop filesDir: string = '';
 
-  @Prop showSettingsModal: boolean = false;
+  @Prop activeSettingSheet: string = '';
   @Prop themePref: string = 'system';
   @Prop keepOriginalBundle: boolean = true;
   @Prop useInstallCache: boolean = true;
   @Prop cacheStats: SandboxCacheStats = { fileCount: 0, totalBytes: 0, totalLabel: '0 KB' };
   @Prop managedCount: number = 0;
   @Prop historyCount: number = 0;
+  @Prop selfUpdateBusy: boolean = false;
+  @Prop selfUpdateState: string = 'idle';
+  @Prop selfUpdateLatest: string = '';
+  @Prop selfUpdateMessage: string = '';
+  @Prop incomingHap: IncomingHapGuide | null = null;
 
   @Prop showLogModal: boolean = false;
   @Prop showXiaoyiDiagModal: boolean = false;
+  @Prop activeTab: number = 0;
+  @Prop storeAppCount: number = 0;
+  @Prop updatableCount: number = 0;
+  @Prop storeNotice: string = '';
+  @Prop localHapSummary: string = '';
+  @Prop loggedIn: boolean = false;
+  @Prop oauthSite: string = 'CN';
+  @Prop debugCertCount: number = 0;
   @Prop appLogs: Array<AppLogEntry> = [];
 
   @Prop showDesktopSyncModal: boolean = false;
@@ -85,6 +103,7 @@ export struct IndexModalStack {
   onCloseSelectedApp: () => void = () => {};
   onDownloadAndInspect: (app: StoreApp) => void = () => {};
   onTriggerInstall: (app: StoreApp) => void = () => {};
+  onOpenHdcdConfig: () => void = () => {};
 
   onOpenSystemAbout: () => void = () => {};
   onOpenDevOptions: () => void = () => {};
@@ -92,6 +111,8 @@ export struct IndexModalStack {
   onHandshakeAndSavePort: () => void = () => {};
   onCloseHdcdModal: () => void = () => {};
 
+  onRefreshAllRepos: () => void = () => {};
+  onRefreshSingleRepo: (repo: RepoItem) => void = () => {};
   onRemoveRepo: (repo: RepoItem) => void = () => {};
   onImportLocalJson: () => void = () => {};
   onAddCustomRepo: () => void = () => {};
@@ -115,11 +136,15 @@ export struct IndexModalStack {
   onChangeBundlePolicy: (keepOriginal: boolean) => void = () => {};
   onToggleUseCache: (isOn: boolean) => void = () => {};
   onClearCache: () => void = () => {};
+  onCheckSelfUpdate: () => void = () => {};
+  onDownloadSelfUpdate: () => void = () => {};
   onCloseSettingsModal: () => void = () => {};
+  onInstallIncomingHap: () => void = () => {};
+  onOpenIncomingHapLocalSign: () => void = () => {};
+  onCloseIncomingHap: () => void = () => {};
 
   onClearLogs: () => void = () => {};
   onCloseLogModal: () => void = () => {};
-  onOpenXiaoyiDiag: () => void = () => {};
   onCloseXiaoyiDiagModal: () => void = () => {};
 
   onRefreshMdns: () => void = () => {};
@@ -139,6 +164,7 @@ export struct IndexModalStack {
 
   private buildCurrentDiagReport(): string {
     return DiagnosticReportService.buildReport({
+      activeTab: this.activeTab,
       appVersion: this.selfVersionName,
       hdcdOnline: this.hdcdOnline,
       hdcdPort: this.hdcdPort,
@@ -148,21 +174,19 @@ export struct IndexModalStack {
       pcActiveLabel: this.pcActiveLabel,
       lastSyncSummary: this.lastSyncSummary,
       repoCount: this.repos.length,
+      storeAppCount: this.storeAppCount,
+      updatableCount: this.updatableCount,
+      storeNotice: this.storeNotice,
+      localHapSummary: this.localHapSummary,
+      keepOriginalBundle: this.keepOriginalBundle,
+      loggedIn: this.loggedIn,
+      oauthSite: this.oauthSite,
+      debugCertCount: this.debugCertCount,
+      selfUpdateLatest: this.selfUpdateLatest,
       managedCount: this.managedCount,
       historyCount: this.historyCount,
       logs: this.appLogs
     });
-  }
-
-  private exportMobileDiagFile(): void {
-    const report = this.buildCurrentDiagReport();
-    const outPath = DiagnosticReportService.exportToSandboxFile(this.filesDir, report);
-    if (outPath) {
-      DiagnosticReportService.copyToClipboard(report);
-      this.onToast(`已导出诊断文件并同步复制内容：${outPath}`);
-    } else {
-      this.onToast('导出诊断文件失败');
-    }
   }
 
   build() {
@@ -176,10 +200,12 @@ export struct IndexModalStack {
       if (this.selectedApp !== null) {
         StoreAppDetailModal({
           app: this.selectedApp,
+          hdcdOnline: this.hdcdOnline,
           busyDownloadId: this.busyDownloadId,
           busyOnDeviceInstall: this.busyOnDeviceInstall,
           onDownloadAndInspect: (app: StoreApp) => { this.onDownloadAndInspect(app); },
           onTriggerInstall: (app: StoreApp) => { this.onTriggerInstall(app); },
+          onOpenHdcdConfig: () => { this.onCloseSelectedApp(); this.onOpenHdcdConfig(); },
           onClose: () => { this.onCloseSelectedApp(); }
         })
       }
@@ -204,8 +230,13 @@ export struct IndexModalStack {
         RepoManagerModal({
           repos: this.repos,
           repoRefreshing: this.repoRefreshing,
+          refreshingRepoId: this.refreshingRepoId,
+          repoSyncNotice: this.repoSyncNotice,
+          repoSyncFailed: this.repoSyncFailed,
           newRepoName: $newRepoName,
           newRepoUrl: $newRepoUrl,
+          onRefreshAllRepos: () => { this.onRefreshAllRepos(); },
+          onRefreshSingleRepo: (repo: RepoItem) => { this.onRefreshSingleRepo(repo); },
           onRemoveRepo: (repo: RepoItem) => { this.onRemoveRepo(repo); },
           onImportLocalJson: () => { this.onImportLocalJson(); },
           onAddAndFetch: () => { this.onAddCustomRepo(); },
@@ -237,8 +268,9 @@ export struct IndexModalStack {
           onClose: () => { this.onCloseDeleteCertModal(); }
         })
       }
-      if (this.showSettingsModal) {
+      if (this.activeSettingSheet.length > 0) {
         SettingsModalView({
+          sheetType: this.activeSettingSheet,
           themePref: this.themePref,
           keepOriginalBundle: this.keepOriginalBundle,
           useInstallCache: this.useInstallCache,
@@ -246,27 +278,31 @@ export struct IndexModalStack {
           repoCount: this.repos.length,
           managedCount: this.managedCount,
           historyCount: this.historyCount,
+          selfVersionName: this.selfVersionName,
+          selfUpdateBusy: this.selfUpdateBusy,
+          selfUpdateState: this.selfUpdateState,
+          selfUpdateLatest: this.selfUpdateLatest,
+          selfUpdateMessage: this.selfUpdateMessage,
           onChangeTheme: (pref: string) => { this.onChangeTheme(pref); },
           onChangeBundlePolicy: (keepOriginal: boolean) => { this.onChangeBundlePolicy(keepOriginal); },
           onToggleUseCache: (isOn: boolean) => { this.onToggleUseCache(isOn); },
           onClearCache: () => { this.onClearCache(); },
-          onCopyDiagForXiaoyi: () => { this.onOpenXiaoyiDiag(); },
-          onExportDiagFile: () => { this.exportMobileDiagFile(); },
+          onCheckSelfUpdate: () => { this.onCheckSelfUpdate(); },
+          onDownloadSelfUpdate: () => { this.onDownloadSelfUpdate(); },
           onClose: () => { this.onCloseSettingsModal(); }
         })
       }
       if (this.showLogModal) {
         LogConsoleModal({
           logs: this.appLogs,
-          onCopyForXiaoyi: () => { this.onOpenXiaoyiDiag(); },
           onClearLogs: () => { this.onClearLogs(); },
           onClose: () => { this.onCloseLogModal(); }
         })
       }
       if (this.showXiaoyiDiagModal) {
         XiaoyiDiagModal({
+          activeTab: this.activeTab,
           reportText: this.buildCurrentDiagReport(),
-          filesDir: this.filesDir,
           logs: this.appLogs,
           onToast: (msg: string) => { this.onToast(msg); },
           onClose: () => { this.onCloseXiaoyiDiagModal(); }
@@ -316,6 +352,16 @@ export struct IndexModalStack {
           onClose: () => { this.onCloseRenewSheet(); }
         })
       }
+      if (this.incomingHap !== null) {
+        IncomingHapModal({
+          guide: this.incomingHap,
+          hdcdOnline: this.hdcdOnline,
+          busyInstall: this.busyOnDeviceInstall,
+          onInstallNow: () => { this.onInstallIncomingHap(); },
+          onOpenLocalSign: () => { this.onOpenIncomingHapLocalSign(); },
+          onClose: () => { this.onCloseIncomingHap(); }
+        })
+      }
     }
     .width('100%')
     .height('100%')
@@ -324,12 +370,13 @@ export struct IndexModalStack {
 
   private hasAnyModalOpen(): boolean {
     return this.selectedApp !== null ||
+      this.incomingHap !== null ||
       this.showHdcdModal ||
       this.showRepoModal ||
       this.showConflictModal ||
       this.showSignOutModal ||
       (this.showDeleteCertModal && this.pendingDeleteCert !== null) ||
-      this.showSettingsModal ||
+      this.activeSettingSheet.length > 0 ||
       this.showLogModal ||
       this.showXiaoyiDiagModal ||
       this.showDesktopSyncModal ||

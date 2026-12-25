@@ -4,6 +4,7 @@ import { LanPairCrypto } from '../sync/LanPairCrypto';
 import { LanSyncServer } from '../sync/LanSyncServer';
 import { DesktopPeerInfo, getSelfSignatureIdentity, parseSyncJson, postLanAck, SyncPayload } from '../sync/SyncClient';
 import { IncomingSyncEnvelope } from '../sync/SyncCoordinator';
+import { parsePendingHapNotice, PendingHapTransferNotice } from './LanHapPullService';
 
 export interface DesktopHeartbeatOutcome {
   online: boolean;
@@ -16,6 +17,7 @@ export interface DesktopHeartbeatOutcome {
   syncNeeded: boolean;
   pendingTaskId: string;
   requireConfirm: boolean;
+  pendingHap: PendingHapTransferNotice | null;
 }
 
 export interface PullSyncResult {
@@ -36,6 +38,7 @@ interface HeartbeatReply {
   syncNeeded: boolean;
   pendingTaskId: string;
   requireConfirm: boolean;
+  pendingHap: PendingHapTransferNotice | null;
 }
 
 interface CandidateEndpoint {
@@ -86,6 +89,7 @@ async function postHeartbeatOnce(
         deviceUdid: udid,
         model: modelName || 'HarmonyOS Device',
         appVersion: selfId.versionName,
+        appVersionCode: selfId.versionCode,
         channel,
         lastSyncedPcRev,
         hasLanPairKey
@@ -109,7 +113,8 @@ async function postHeartbeatOnce(
       paired: Boolean(data['paired']),
       syncNeeded: Boolean(data['syncNeeded']),
       pendingTaskId: data['pendingTaskId'] ? String(data['pendingTaskId']) : '',
-      requireConfirm: Boolean(data['requireConfirm'])
+      requireConfirm: Boolean(data['requireConfirm']),
+      pendingHap: parsePendingHapNotice(data['pendingHap'])
     };
   } catch {
     return null;
@@ -287,7 +292,8 @@ export async function runDesktopHeartbeat(
         pcRev: reply.pcRev,
         syncNeeded: reply.syncNeeded,
         pendingTaskId: reply.pendingTaskId,
-        requireConfirm: reply.requireConfirm
+        requireConfirm: reply.requireConfirm,
+        pendingHap: reply.pendingHap
       };
     } else {
       LanSyncServer.removeDesktopPeer(c.ip, c.port);
@@ -307,7 +313,8 @@ export async function runDesktopHeartbeat(
     pcRev: '',
     syncNeeded: false,
     pendingTaskId: '',
-    requireConfirm: false
+    requireConfirm: false,
+    pendingHap: null
   };
 }
 

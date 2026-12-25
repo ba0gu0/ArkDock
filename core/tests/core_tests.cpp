@@ -1,6 +1,7 @@
 #include "arkdock/cred_inspector.hpp"
 #include "arkdock/hap_inspector.hpp"
 #include "arkdock/hdc_discover.hpp"
+#include "arkdock/release_policy.hpp"
 #include "arkdock/renew_policy.hpp"
 #include "arkdock/lan_pair_crypto.hpp"
 #include "arkdock/source_parser.hpp"
@@ -166,13 +167,20 @@ static void testSourceParser() {
   ss << in.rdbuf();
   auto manifest = SourceParser::parseManifestJson(ss.str());
   assert(manifest.has_value());
-  assert(manifest->apps.size() == 7);
+  assert(manifest->apps.size() >= 60);
   for (const auto& app : manifest->apps) {
+    assert(!app.id.empty());
+    assert(!app.name.empty());
+    assert(!app.originalBundleName.empty());
     assert(app.hapUrl.rfind("file://", 0) != 0);
     assert(app.hapUrl.rfind("releases/", 0) != 0);
     assert(app.sourceUrl.rfind("https://", 0) == 0);
   }
-  assert(SourceParser::filterByCompatibility(*manifest, "full").size() == 7);
+  const size_t fullCount = SourceParser::filterByCompatibility(*manifest, "full").size();
+  const size_t trimmedCount = SourceParser::filterByCompatibility(*manifest, "trimmed").size();
+  const size_t manualCount = SourceParser::filterByCompatibility(*manifest, "manual_acl").size();
+  assert(fullCount > 0);
+  assert(fullCount + trimmedCount + manualCount == manifest->apps.size());
 
   const std::string compatJson = R"({
     "schemaVersion": 2,
@@ -443,6 +451,38 @@ static void testLanPairCryptoEcdhAndSession() {
   std::cout << "[PASS] testLanPairCryptoEcdhAndSession\n";
 }
 
+static void testReleasePolicyUnified() {
+  assert(ReleasePolicy::isPrereleaseVersion("0.13.0-exp.6"));
+  assert(ReleasePolicy::isPrereleaseVersion("1.17.2-nightly.20261222.e432853"));
+  assert(!ReleasePolicy::isPrereleaseVersion("2.3.0"));
+  assert(ReleasePolicy::shouldAllowPrerelease("0.12.5", "0.13.0-exp.6", ""));
+  assert(ReleasePolicy::shouldAllowPrerelease("1.17.2", "1.17.2-nightly.20261222.e432853", ""));
+  assert(!ReleasePolicy::shouldAllowPrerelease("2.3.0", "2.3.0", ""));
+  assert(ReleasePolicy::compareVersions("0.13.0-exp.6", "0.12.5") > 0);
+  assert(ReleasePolicy::compareVersions("1.17.4-nightly.20261224.e83989f", "1.17.2") > 0);
+  assert(ReleasePolicy::compareVersions("2.0.0", "2.0.0-rc.3") > 0);
+  assert(ReleasePolicy::matchesExpectedHapVersion("0.13.0", "0.13.0-exp.6"));
+  assert(!ReleasePolicy::matchesExpectedHapVersion("0.12.0", "0.13.0-exp.6"));
+  assert(!ReleasePolicy::matchesExpectedHapVersion("0.13.0-exp.5", "0.13.0"));
+  std::string dshReq = R"({"installedVersion":"2.3.0","catalogVersion":"2.3.0","upstreamLatestHint":"2.3.3","releases":[
+    {"tag":"v2.3.3","prerelease":false,"draft":false,"assets":[{"name":"dsh-go-2.3.3-arm64.apk","url":"https://gh/a.apk","sizeBytes":10}]},
+    {"tag":"v2.3.0","prerelease":false,"draft":false,"assets":[{"name":"dsh-go-2.3.0-ohos-unsigned.hap","url":"https://gh/b.hap","sizeBytes":125000000}]}
+  ]})";
+  std::string dshResp = ReleasePolicy::evaluateReleaseJson(dshReq);
+  assert(dshResp.find("\"latestVersion\":\"2.3.0\"") != std::string::npos);
+  assert(dshResp.find("\"hasUpdate\":false") != std::string::npos);
+  assert(dshResp.find("\"upstreamVersionNoHap\":\"2.3.3\"") != std::string::npos);
+  assert(dshResp.find("\"status\":\"upstream_no_hap\"") != std::string::npos);
+  std::string uuReq = R"({"installedVersion":"0.12.5","catalogVersion":"0.13.0-exp.6","releases":[
+    {"tag":"v0.13.0-exp.6","prerelease":true,"draft":false,"assets":[{"name":"OpenUU-v0.13.0-exp.6-HarmonyOS-unsigned-arm64.hap","url":"https://gh/uu.hap","sizeBytes":27000000}]},
+    {"tag":"v0.12.5","prerelease":false,"draft":false,"assets":[{"name":"OpenUU-v0.12.5-HarmonyOS-unsigned-arm64.hap","url":"https://gh/old.hap","sizeBytes":26000000}]}
+  ]})";
+  std::string uuResp = ReleasePolicy::evaluateReleaseJson(uuReq);
+  assert(uuResp.find("\"latestVersion\":\"0.13.0-exp.6\"") != std::string::npos);
+  assert(uuResp.find("\"hasUpdate\":true") != std::string::npos);
+  std::cout << "[PASS] testReleasePolicyUnified\n";
+}
+
 int main() {
   testSyncCrypto();
   testAccountVaultSignOut();
@@ -454,6 +494,7 @@ int main() {
   testHdcDiscoverLoopback();
   testEdgeCasesAndErrorPaths();
   testLanPairCryptoEcdhAndSession();
-  std::cout << "ALL 10 ARKDOCK CORE TEST SUITES PASSED!\n";
+  testReleasePolicyUnified();
+  std::cout << "ALL 11 ARKDOCK CORE TEST SUITES PASSED!\n";
   return 0;
 }

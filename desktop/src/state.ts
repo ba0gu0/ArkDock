@@ -17,6 +17,7 @@ import {
   type LocalSessionSummary,
   type LocalSignHistoryView,
   type ManagedAppRecord,
+  type RepoReadmeResult,
   type RepoSubscription,
   type SourceAppItem,
 } from "./api";
@@ -51,6 +52,9 @@ export interface PendingInstallSpec {
   localHapPath?: string;
   remoteHapUrl?: string;
   keepOriginalBundle: boolean;
+  targetUdid?: string;
+  preferLanPush?: boolean;
+  forceFreshDownload?: boolean;
 }
 
 export function loadPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -124,6 +128,8 @@ export const state = {
   showRepoSchemaExample: false,
   searchKw: "",
   drawerAppId: null as string | null,
+  readmeModalAppId: null as string | null,
+  readmeCache: {} as Record<string, { loading?: boolean; error?: string; data?: RepoReadmeResult }>,
   bootstrapLogs: ["[就绪] 支持有线 USB 与无线调试 (hdc tconn)，按硬件 UDID 自动识别同一物理设备"],
   busyBootstrap: false,
   busyRenew: false,
@@ -136,6 +142,11 @@ export const state = {
   busyLaunch: false,
   busyCheckUpdates: false,
   busyRepoAdd: false,
+  busyRepoSync: false,
+  busyRepoSyncUrl: "",
+  repoSyncMessage: "",
+  repoSyncHasError: false,
+  repoSyncErrors: {} as Record<string, string>,
   repoError: "",
   repoNameDraft: "",
   repoUrlDraft: "",
@@ -198,13 +209,26 @@ export const state = {
 };
 
 let renderCallback: (() => void) | null = null;
+let overlayRenderCallback: (() => void) | null = null;
 
 export function registerRenderer(fn: () => void): void {
   renderCallback = fn;
 }
 
+export function registerOverlayRenderer(fn: () => void): void {
+  overlayRenderCallback = fn;
+}
+
 export function requestRender(): void {
   if (renderCallback) {
+    renderCallback();
+  }
+}
+
+export function requestOverlayRender(): void {
+  if (overlayRenderCallback) {
+    overlayRenderCallback();
+  } else if (renderCallback) {
     renderCallback();
   }
 }
@@ -232,6 +256,7 @@ export function applySessionSummary(session: LocalSessionSummary): void {
 export function isModalBusy(): boolean {
   return (
     state.busyRepoAdd ||
+    state.busyRepoSync ||
     state.busyPairP12 ||
     state.busyCerts ||
     state.busyOAuth

@@ -32,7 +32,7 @@ export struct IndexTabBody {
   @Prop repos: RepoItem[] = [];
   @Prop storeNotice: string = '';
   @Prop storeBusy: boolean = false;
-  onRefreshRepos: () => void = () => {};
+  onCheckUpdates: () => void = () => {};
   @Prop queueCount: number = 0;
   @Prop managedApps: ManagedApp[] = [];
   @Prop wideLayout: boolean = false;
@@ -45,6 +45,12 @@ export struct IndexTabBody {
   @Prop busyOAuth: boolean = false;
   @Prop busyCertRefresh: boolean = false;
   @Prop busyDeviceRefresh: boolean = false;
+  @Prop selfVersionName: string = '2.0.0';
+  @Prop selfUpdateLatest: string = '';
+  @Prop selfUpdateBusy: boolean = false;
+  @Prop themePref: string = 'system';
+  @Prop useInstallCache: boolean = true;
+  @Prop cacheTotalLabel: string = '0 KB';
   @Prop onDeviceStageText: string = '';
   @Prop keepOriginalBundle: boolean = true;
   @Prop lastInspectMeta: HapMetaResult | null = null;
@@ -52,11 +58,8 @@ export struct IndexTabBody {
   @Prop installedBundles: Array<string> = [];
 
   @Link storeSearch: string;
-  @Link compatFilter: string;
   @Link categoryFilter: string;
   @Link statusFilter: string;
-  @Link selectedRepoId: string;
-  @Link filtersOpen: boolean;
   @Prop localHapPath: string = '';
   onEditPath: (path: string) => void = () => {};
   @Link localCoexistBundle: string;
@@ -71,8 +74,7 @@ export struct IndexTabBody {
   onQuickPickLocalHap: () => void = () => {};
   onQuickScanInstalled: () => void = () => {};
   onOpenLogConsole: () => void = () => {};
-  onOpenXiaoyiHelp: () => void = () => {};
-  onOpenSettings: () => void = () => {};
+  onOpenSettingSheet: (sheet: string) => void = () => {};
 
   onSelectApp: (app: StoreApp) => void = () => {};
   onTriggerInstall: (app: StoreApp) => void = () => {};
@@ -84,9 +86,11 @@ export struct IndexTabBody {
   onRewriteCoexist: () => void = () => {};
   onEnqueueLocal: () => void = () => {};
   onSignAndInstallLocal: () => void = () => {};
+  onShareLocalHap: () => void = () => {};
   onClearHistory: () => void = () => {};
   onLoadHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
   onReinstallHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
+  onShareHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
   onDeleteHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
 
   onChangeOAuthSite: (site: string) => void = () => {};
@@ -125,17 +129,14 @@ export struct IndexTabBody {
         })
       } else if (this.currentTab === 1) {
         StoreTabView({
-          filtersOpen: $filtersOpen,
           storeSearch: $storeSearch,
-          compatFilter: $compatFilter,
           categoryFilter: $categoryFilter,
           statusFilter: $statusFilter,
-          selectedRepoId: $selectedRepoId,
           apps: this.apps,
-          repos: this.repos,
+          hdcdOnline: this.hdcdOnline,
           notice: this.storeNotice,
           busy: this.storeBusy,
-          onRefreshRepos: () => { this.onRefreshRepos(); },
+          onCheckUpdates: () => { this.onCheckUpdates(); },
           wideLayout: this.wideLayout,
           compactLayout: this.compactLayout,
           busyDownloadId: this.busyDownloadId,
@@ -154,17 +155,21 @@ export struct IndexTabBody {
           lastInspectMeta: this.lastInspectMeta,
           localSignHistory: this.localSignHistory,
           installedBundles: this.installedBundles,
+          hdcdOnline: this.hdcdOnline,
           busyOnDeviceInstall: this.busyOnDeviceInstall,
           onDeviceStageText: this.onDeviceStageText,
           keepOriginalBundleDefault: this.keepOriginalBundle,
+          onOpenHdcdConfig: () => { this.onOpenHdcdConfig(); },
           onPickLocalHap: () => { this.onPickLocalHap(); },
           onInspectLocalPath: () => { this.onInspectLocalPath(); },
           onRewriteCoexist: () => { this.onRewriteCoexist(); },
           onEnqueueLocal: () => { this.onEnqueueLocal(); },
           onSignAndInstallLocal: () => { this.onSignAndInstallLocal(); },
+          onShareLocalHap: () => { this.onShareLocalHap(); },
           onClearHistory: () => { this.onClearHistory(); },
           onLoadHistoryItem: (rec: DbLocalSignRecord) => { this.onLoadHistoryItem(rec); },
           onReinstallHistoryItem: (rec: DbLocalSignRecord) => { this.onReinstallHistoryItem(rec); },
+          onShareHistoryItem: (rec: DbLocalSignRecord) => { this.onShareHistoryItem(rec); },
           onLaunchBundle: (bn: string) => { this.onLaunchBundle(bn); },
           onDeleteHistoryItem: (rec: DbLocalSignRecord) => { this.onDeleteHistoryItem(rec); }
         })
@@ -186,6 +191,14 @@ export struct IndexTabBody {
           busyOAuth: this.busyOAuth,
           busyCertRefresh: this.busyCertRefresh,
           busyDeviceRefresh: this.busyDeviceRefresh,
+          selfVersionName: this.selfVersionName,
+          selfUpdateLatest: this.selfUpdateLatest,
+          selfUpdateBusy: this.selfUpdateBusy,
+          themePref: this.themePref,
+          keepOriginalBundle: this.keepOriginalBundle,
+          useInstallCache: this.useInstallCache,
+          cacheTotalLabel: this.cacheTotalLabel,
+          repoCount: this.repos.length,
           onChangeOAuthSite: (site: string) => { this.onChangeOAuthSite(site); },
           onLoginOAuth: () => { this.onLoginOAuth(); },
           onCancelOAuth: () => { this.onCancelOAuth(); },
@@ -196,9 +209,8 @@ export struct IndexTabBody {
           onOpenDesktopSync: () => { this.onOpenDesktopSync(); },
           onOpenHdcdConfig: () => { this.onOpenHdcdConfig(); },
           onOpenRepoModal: () => { this.onOpenRepoModal(); },
-          onOpenSettings: () => { this.onOpenSettings(); },
+          onOpenSettingSheet: (sheet: string) => { this.onOpenSettingSheet(sheet); },
           onOpenLogConsole: () => { this.onOpenLogConsole(); },
-          onOpenXiaoyiHelp: () => { this.onOpenXiaoyiHelp(); },
           onOpenOnboarding: () => { this.onOpenOnboarding(); }
         })
       }

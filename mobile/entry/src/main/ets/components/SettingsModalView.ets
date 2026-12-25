@@ -1,7 +1,20 @@
 import { SandboxCacheStats } from '../model/UiModels';
 
+interface ThemeOptionItem {
+  id: string;
+  label: string;
+  desc: string;
+}
+
+const THEME_OPTIONS: Array<ThemeOptionItem> = [
+  { id: 'system', label: '跟随系统', desc: '自动随系统深浅色与状态栏联动' },
+  { id: 'light', label: '浅色模式', desc: '始终使用清爽明亮界面' },
+  { id: 'dark', label: '深色模式', desc: '低眩光深蓝夜色界面' }
+];
+
 @Component
 export struct SettingsModalView {
+  @Prop sheetType: string = '';
   @Prop themePref: string = 'system';
   @Prop keepOriginalBundle: boolean = true;
   @Prop useInstallCache: boolean = true;
@@ -9,194 +22,341 @@ export struct SettingsModalView {
   @Prop repoCount: number = 0;
   @Prop managedCount: number = 0;
   @Prop historyCount: number = 0;
+  @Prop selfVersionName: string = '2.0.0';
+  @Prop selfUpdateBusy: boolean = false;
+  @Prop selfUpdateState: string = 'idle';
+  @Prop selfUpdateLatest: string = '';
+  @Prop selfUpdateMessage: string = '';
+
+  @StorageProp('sheetBottomInset') sheetBottomInset: number = 0;
 
   onChangeTheme: (pref: string) => void = () => {};
   onChangeBundlePolicy: (keepOriginal: boolean) => void = () => {};
   onToggleUseCache: (isOn: boolean) => void = () => {};
   onClearCache: () => void = () => {};
-  onCopyDiagForXiaoyi: () => void = () => {};
-  onExportDiagFile: () => void = () => {};
+  onCheckSelfUpdate: () => void = () => {};
+  onDownloadSelfUpdate: () => void = () => {};
   onClose: () => void = () => {};
 
-  build() {
-    Column() {
-      Column({ space: 12 }) {
+  private sheetTitle(): string {
+    if (this.sheetType === 'theme') return '外观主题';
+    if (this.sheetType === 'sign_policy') return '签名与安装策略';
+    if (this.sheetType === 'cache') return '存储与缓存清理';
+    if (this.sheetType === 'update') return '检查应用更新';
+    return '设置';
+  }
+
+  @Builder
+  ThemeSheetBody() {
+    Column({ space: 8 }) {
+      ForEach(THEME_OPTIONS, (opt: ThemeOptionItem) => {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(opt.label)
+              .fontSize(14)
+              .fontWeight(this.themePref === opt.id ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.themePref === opt.id ? $r('app.color.brand') : $r('app.color.text_primary'))
+            Text(opt.desc)
+              .fontSize(11.5)
+              .fontColor($r('app.color.text_muted'))
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+
+          Row()
+            .width(18)
+            .height(18)
+            .borderRadius(9)
+            .backgroundColor(this.themePref === opt.id ? $r('app.color.brand') : Color.Transparent)
+            .border({
+              width: 1.5,
+              radius: 9,
+              color: this.themePref === opt.id ? $r('app.color.brand') : $r('app.color.border_subtle')
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .borderRadius(14)
+        .backgroundColor(this.themePref === opt.id ? $r('app.color.brand_soft') : $r('app.color.bg_page'))
+        .border({
+          width: 1,
+          radius: 14,
+          color: this.themePref === opt.id ? $r('app.color.brand') : Color.Transparent
+        })
+        .onClick(() => { this.onChangeTheme(opt.id); })
+      }, (opt: ThemeOptionItem) => opt.id)
+
+      Button('完成', { type: ButtonType.Normal })
+        .width('100%')
+        .height(44)
+        .borderRadius(10)
+        .margin({ top: 4 })
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .backgroundColor($r('app.color.bg_surface'))
+        .fontColor($r('app.color.text_primary'))
+        .onClick(() => { this.onClose(); })
+    }.width('100%')
+  }
+
+  @Builder
+  SignPolicySheetBody() {
+    Column({ space: 12 }) {
+      Column({ space: 8 }) {
+        Text('本地自签默认包名')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+        Row({ space: 8 }) {
+          Button('保留原包名', { type: ButtonType.Normal })
+            .layoutWeight(1)
+            .height(38)
+            .borderRadius(8)
+            .fontSize(13)
+            .fontWeight(this.keepOriginalBundle ? FontWeight.Bold : FontWeight.Medium)
+            .backgroundColor(this.keepOriginalBundle ? $r('app.color.brand') : $r('app.color.bg_surface'))
+            .fontColor(this.keepOriginalBundle ? '#FFFFFF' : $r('app.color.text_primary'))
+            .onClick(() => { this.onChangeBundlePolicy(true); })
+          Button('自动共存包名', { type: ButtonType.Normal })
+            .layoutWeight(1)
+            .height(38)
+            .borderRadius(8)
+            .fontSize(13)
+            .fontWeight(!this.keepOriginalBundle ? FontWeight.Bold : FontWeight.Medium)
+            .backgroundColor(!this.keepOriginalBundle ? $r('app.color.brand') : $r('app.color.bg_surface'))
+            .fontColor(!this.keepOriginalBundle ? '#FFFFFF' : $r('app.color.text_primary'))
+            .onClick(() => { this.onChangeBundlePolicy(false); })
+        }.width('100%')
+        Text('与系统正式版签名冲突时，可切换为等长共存包名双开安装。')
+          .fontSize(11.5)
+          .lineHeight(17)
+          .fontColor($r('app.color.text_muted'))
+          .width('100%')
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(14)
+      .backgroundColor($r('app.color.bg_page'))
+
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('安装时优先复用本地缓存')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+          Text('同版本 .hap 已存在沙箱时跳过重复下载')
+            .fontSize(11.5)
+            .fontColor($r('app.color.text_muted'))
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.useInstallCache })
+          .onChange((isOn: boolean) => { this.onToggleUseCache(isOn); })
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(14)
+      .backgroundColor($r('app.color.bg_page'))
+      .alignItems(VerticalAlign.Center)
+
+      Button('完成', { type: ButtonType.Normal })
+        .width('100%')
+        .height(44)
+        .borderRadius(10)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .backgroundColor($r('app.color.bg_surface'))
+        .fontColor($r('app.color.text_primary'))
+        .onClick(() => { this.onClose(); })
+    }.width('100%')
+  }
+
+  @Builder
+  CacheSheetBody() {
+    Column({ space: 12 }) {
+      Column({ space: 6 }) {
         Row() {
-          Text('偏好设置与存储管理')
-            .fontSize(16)
+          Text('沙箱安装包缓存')
+            .fontSize(13.5)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
           Blank()
-          Button('关闭')
-            .fontSize(12)
-            .height(28)
-            .backgroundColor($r('app.color.bg_surface'))
-            .fontColor($r('app.color.text_primary'))
-            .onClick(() => this.onClose())
+          Text(`${this.cacheStats.totalLabel} · ${this.cacheStats.fileCount} 个文件`)
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand'))
         }.width('100%')
-
-        Scroll() {
-          Column({ space: 12 }) {
-        // 外观主题
-        Column({ space: 6 }) {
-          Text('外观主题')
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .width('100%')
-          Row({ space: 6 }) {
-            ForEach([
-              { id: 'system', label: '跟随系统' },
-              { id: 'light', label: '浅色' },
-              { id: 'dark', label: '深色' }
-            ], (opt: Record<string, string>) => {
-              Button(opt['label'])
-                .layoutWeight(1)
-                .height(32)
-                .fontSize(12)
-                .backgroundColor(this.themePref === opt['id'] ? $r('app.color.brand') : $r('app.color.bg_surface'))
-                .fontColor(this.themePref === opt['id'] ? '#FFFFFF' : $r('app.color.text_primary'))
-                .onClick(() => this.onChangeTheme(opt['id']))
-            })
-          }.width('100%')
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor($r('app.color.bg_page'))
-
-        // 签名与安装策略
-        Column({ space: 10 }) {
-          Text('签名与安装策略')
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .width('100%')
-
-          Column({ space: 6 }) {
-            Text('本地自签默认包名')
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-              .width('100%')
-            Row({ space: 6 }) {
-              Button('保留原包名')
-                .layoutWeight(1)
-                .height(30)
-                .fontSize(11.5)
-                .backgroundColor(this.keepOriginalBundle ? $r('app.color.brand') : $r('app.color.bg_surface'))
-                .fontColor(this.keepOriginalBundle ? '#FFFFFF' : $r('app.color.text_primary'))
-                .onClick(() => this.onChangeBundlePolicy(true))
-              Button('自动共存包名')
-                .layoutWeight(1)
-                .height(30)
-                .fontSize(11.5)
-                .backgroundColor(!this.keepOriginalBundle ? $r('app.color.brand') : $r('app.color.bg_surface'))
-                .fontColor(!this.keepOriginalBundle ? '#FFFFFF' : $r('app.color.text_primary'))
-                .onClick(() => this.onChangeBundlePolicy(false))
-            }.width('100%')
-          }.width('100%')
-
-          Row() {
-            Column({ space: 2 }) {
-              Text('安装时优先复用本地缓存')
-                .fontSize(12.5)
-                .fontColor($r('app.color.text_primary'))
-              Text('同版本 .hap 已在沙箱时跳过重复下载')
-                .fontSize(10.5)
-                .fontColor($r('app.color.text_muted'))
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.useInstallCache })
-              .onChange((isOn: boolean) => this.onToggleUseCache(isOn))
-          }.width('100%')
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor($r('app.color.bg_page'))
-
-        // 沙箱缓存与数据库统计
-        Column({ space: 8 }) {
-          Text('存储与数据库')
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .width('100%')
-          Row() {
-            Column({ space: 2 }) {
-              Text(`安装包缓存：${this.cacheStats.totalLabel} (${this.cacheStats.fileCount} 个文件)`)
-                .fontSize(12)
-                .fontColor($r('app.color.text_primary'))
-              Text('清理不会影响 HUKS 私钥、证书与账号会话')
-                .fontSize(10.5)
-                .fontColor($r('app.color.text_muted'))
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Button('一键清理')
-              .fontSize(11)
-              .height(28)
-              .enabled(this.cacheStats.fileCount > 0)
-              .backgroundColor($r('app.color.danger_soft'))
-              .fontColor($r('app.color.danger'))
-              .onClick(() => this.onClearCache())
-          }.width('100%')
-          Text(`SQLite (arkdock_mobile.db) · ${this.repoCount} 软件源 / ${this.managedCount} 托管应用 / ${this.historyCount} 自签历史`)
-            .fontSize(11)
-            .fontColor($r('app.color.text_muted'))
-            .width('100%')
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor($r('app.color.bg_page'))
-
-        // 问题诊断与小艺排错
-        Column({ space: 8 }) {
-          Text('小艺排错与使用帮助')
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .width('100%')
-          Text('打包完整使用帮助手册与脱敏运行日志，支持长按卡片原生拖给小艺、系统分享或用小艺直接打开文档')
-            .fontSize(10.5)
-            .fontColor($r('app.color.text_muted'))
-            .width('100%')
-          Row({ space: 8 }) {
-            Button('问小艺排错与帮助')
-              .layoutWeight(1)
-              .height(32)
-              .fontSize(12)
-              .backgroundColor($r('app.color.brand'))
-              .fontColor('#FFFFFF')
-              .onClick(() => this.onCopyDiagForXiaoyi())
-            Button('导出诊断 (.md)')
-              .layoutWeight(1)
-              .height(32)
-              .fontSize(12)
-              .backgroundColor($r('app.color.bg_surface'))
-              .fontColor($r('app.color.text_primary'))
-              .onClick(() => this.onExportDiagFile())
-          }.width('100%')
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor($r('app.color.bg_page'))
-          }.width('100%')
-        }
-        .constraintSize({ maxHeight: '76%' })
-        .scrollBar(BarState.Off)
+        Text('清理仅删除已下载和重签临时 .hap，不会影响 HUKS 私钥、调试证书与华为账号会话。')
+          .fontSize(11.5)
+          .lineHeight(17)
+          .fontColor($r('app.color.text_muted'))
+          .width('100%')
       }
-      .width('92%')
-      .constraintSize({ maxWidth: 460 })
-      .padding(16)
-      .borderRadius(16)
+      .width('100%')
+      .padding(14)
+      .borderRadius(14)
+      .backgroundColor($r('app.color.bg_page'))
+
+      Column({ space: 4 }) {
+        Text('本地数据库概览 (SQLite)')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+        Text(`${this.repoCount} 个软件源 · ${this.managedCount} 款托管应用 · ${this.historyCount} 条自签历史`)
+          .fontSize(11.5)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(14)
+      .backgroundColor($r('app.color.bg_page'))
+
+      Row({ space: 10 }) {
+        Button('关闭', { type: ButtonType.Normal })
+          .layoutWeight(1)
+          .height(44)
+          .borderRadius(10)
+          .fontSize(14)
+          .backgroundColor($r('app.color.bg_surface'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => { this.onClose(); })
+        Button('一键清理缓存', { type: ButtonType.Normal })
+          .layoutWeight(1.4)
+          .height(44)
+          .borderRadius(10)
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .enabled(this.cacheStats.fileCount > 0)
+          .backgroundColor($r('app.color.danger_soft'))
+          .fontColor($r('app.color.danger'))
+          .onClick(() => { this.onClearCache(); })
+      }.width('100%')
+    }.width('100%')
+  }
+
+  @Builder
+  UpdateSheetBody() {
+    Column({ space: 12 }) {
+      Column({ space: 8 }) {
+        Row() {
+          Text('当前客户端版本')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_primary'))
+          Blank()
+          Text(`v${this.selfVersionName}`)
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.brand'))
+            .backgroundColor($r('app.color.brand_soft'))
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(6)
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          if (this.selfUpdateBusy) {
+            LoadingProgress().width(16).height(16).color($r('app.color.brand'))
+          }
+          Text(this.selfUpdateMessage || '直连 GitHub (ba0gu0/ArkDock) 检查方舟坞移动端新版本')
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(this.selfUpdateState === 'available'
+              ? $r('app.color.brand')
+              : this.selfUpdateState === 'error'
+                ? $r('app.color.danger')
+                : $r('app.color.text_secondary'))
+            .layoutWeight(1)
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(14)
+      .backgroundColor($r('app.color.bg_page'))
+
+      Row({ space: 10 }) {
+        Button('关闭', { type: ButtonType.Normal })
+          .layoutWeight(1)
+          .height(44)
+          .borderRadius(10)
+          .fontSize(14)
+          .backgroundColor($r('app.color.bg_surface'))
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => { this.onClose(); })
+
+        if (this.selfUpdateState === 'available' && this.selfUpdateLatest.length > 0) {
+          Button(`下载 v${this.selfUpdateLatest}`, { type: ButtonType.Normal })
+            .layoutWeight(1.5)
+            .height(44)
+            .borderRadius(10)
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .backgroundColor($r('app.color.primary_fill'))
+            .fontColor('#FFFFFF')
+            .onClick(() => { this.onDownloadSelfUpdate(); })
+        } else {
+          Button(this.selfUpdateBusy ? '检查中…' : '立即检查更新', { type: ButtonType.Normal })
+            .layoutWeight(1.5)
+            .height(44)
+            .borderRadius(10)
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .enabled(!this.selfUpdateBusy)
+            .backgroundColor($r('app.color.brand'))
+            .fontColor('#FFFFFF')
+            .onClick(() => { this.onCheckSelfUpdate(); })
+        }
+      }.width('100%')
+    }.width('100%')
+  }
+
+  build() {
+    Column() {
+      Blank().onClick(() => { this.onClose(); })
+
+      Column({ space: 14 }) {
+        Row()
+          .width(38)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor($r('app.color.bg_surface'))
+
+        Row() {
+          Text(this.sheetTitle())
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_primary'))
+          Blank()
+          if (this.sheetType === 'update' && this.selfUpdateState === 'available') {
+            Button(this.selfUpdateBusy ? '检查中…' : '重新检查', { type: ButtonType.Normal })
+              .fontSize(12)
+              .height(28)
+              .borderRadius(8)
+              .enabled(!this.selfUpdateBusy)
+              .backgroundColor($r('app.color.brand_soft'))
+              .fontColor($r('app.color.brand'))
+              .onClick(() => { this.onCheckSelfUpdate(); })
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        if (this.sheetType === 'theme') {
+          this.ThemeSheetBody()
+        } else if (this.sheetType === 'sign_policy') {
+          this.SignPolicySheetBody()
+        } else if (this.sheetType === 'cache') {
+          this.CacheSheetBody()
+        } else if (this.sheetType === 'update') {
+          this.UpdateSheetBody()
+        }
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 600 })
+      .padding({ left: 18, right: 18, top: 10, bottom: Math.max(22, this.sheetBottomInset + 10) })
+      .borderRadius({ topLeft: 28, topRight: 28 })
       .backgroundColor($r('app.color.bg_card'))
       .onClick(() => {})
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
-    .backgroundColor('rgba(0,0,0,0.45)')
-    .onClick(() => this.onClose())
+    .backgroundColor('rgba(15, 23, 42, 0.45)')
   }
 }

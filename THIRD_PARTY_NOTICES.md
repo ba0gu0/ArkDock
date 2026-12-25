@@ -22,6 +22,18 @@ ArkDock incorporates or links against the following open-source software compone
 | **serde** / **serde_json** | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | **if-addrs** | MIT OR Apache-2.0 | https://github.com/messense/if-addrs |
 | **Vite** | MIT | https://github.com/vitejs/vite |
+| **marked** (v18.4.4) | MIT | https://github.com/markedjs/marked |
+| **DOMPurify** (v3.5.2) | Apache-2.0 OR MPL-2.0 | https://github.com/cure53/DOMPurify |
+| **highlight.js** (v11.13.0) | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
+
+## Mobile Client (HarmonyOS NEXT / OHPM)
+
+| Component | Version | License | Upstream Repository |
+| :--- | :--- | :--- | :--- |
+| **@luvi/lv-markdown-in** | 3.4.7 | MIT | https://gitee.com/luvi/lv-markdown-in |
+| **@luvi/html2md** (transitive) | 1.0.3 | MIT | https://gitee.com/luvi/html2md |
+| **@cangjie-tpc/prism_hybrid** (transitive) | 1.2.6 | Apache-2.0 | https://gitcode.com/Cangjie-TPC/prism4cj |
+| **@cangjie-tpc/formula_hybrid** (transitive) | 1.3.0 | MIT | https://gitcode.com/Cangjie-TPC/formula-ffi |
 
 ## Bundled Certificates & Native Mobile Libraries
 

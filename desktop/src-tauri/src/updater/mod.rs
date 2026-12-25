@@ -1,23 +1,28 @@
+pub mod core_policy;
+pub mod github_probe;
 pub mod http_probe;
 pub mod mobile_hap;
 pub mod providers;
 pub mod signer;
+pub mod source_io;
+pub mod source_sync;
 pub mod store_catalog;
+pub mod update_manifest;
 pub mod url_http;
 pub mod version;
 
 pub use providers::probe_update_source;
 pub use signer::{
-    download_hap_to_cache, is_valid_cached_package, resolve_arkdock_hapsigner,
+    download_hap_to_cache_with_progress, is_valid_cached_package, resolve_arkdock_hapsigner,
     sign_unsigned_hap_for_device,
 };
+pub use source_sync::{sync_store_sources_catalog, SourceSyncResponse};
 pub use store_catalog::{
     load_all_store_apps, refresh_all_store_apps, validate_and_inspect_source_json, StoreAppItem,
 };
 
 use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +52,8 @@ pub struct UpdateProbeResult {
     pub sha256_url: Option<String>,
     pub release_notes: Option<String>,
     pub has_update: bool,
+    #[serde(default)]
+    pub upstream_version_no_hap: Option<String>,
     pub candidates: Vec<UpdateAssetCandidate>,
 }
 
@@ -80,9 +87,26 @@ pub(crate) fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn curl_path() -> PathBuf {
-    let p = PathBuf::from("/usr/bin/curl");
-    if p.exists() { p } else { PathBuf::from("curl") }
+pub fn compute_file_sha256_native(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("打开待校验文件失败: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("读取待校验文件失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
 }
 
 pub fn load_tracked_updates() -> Vec<TrackedUpdateItem> {

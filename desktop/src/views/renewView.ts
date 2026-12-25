@@ -2,17 +2,21 @@ import { t } from "../i18n";
 import {
   batchRenewApps,
   detectDevices,
+  getBundledMobileInfo,
   listManagedApps,
   removeManagedApp,
   renewSingleApp,
   syncDeviceDebugApps,
+  syncLatestMobileHap,
   toggleAutoRenew,
   type DeviceInfo,
   type ManagedAppRecord,
 } from "../api";
-import { openConfirmModal, requestRender, state } from "../state";
+import { executeInstallPipeline, getOnlinePairedLanPeer, triggerInstallCheck } from "../services/installFlow";
+import { canUpdate } from "../services/storeStatus";
+import { getActiveDevice, openConfirmModal, requestRender, state } from "../state";
 import { setTaskStatus, showToast } from "../ui/widgets";
-import { escapeHtml } from "../utils/format";
+import { escapeHtml, isAppDownloadable } from "../utils/format";
 
 function isAppExpired(m: ManagedAppRecord): boolean {
   return m.status === "expired" || m.daysLeft <= 0;
@@ -161,6 +165,14 @@ export function renderRenewTab(
             const barCls = expired ? "red" : soon ? "amber" : "green";
             const singleBusy = state.busySingleRenew === m.bundleName;
             const singleDisabled = !online || Boolean(state.busySingleRenew) || state.busyRenew;
+            const storeMatch = state.apps.find((a) => a.originalBundleName === m.bundleName && isAppDownloadable(a));
+            const storeUpdatable = storeMatch ? canUpdate(storeMatch) : false;
+            const canPushUpdate = online || Boolean(getOnlinePairedLanPeer(activeDevice?.udid));
+            const updateBtnHtml = isSelf
+              ? `<button class="btn btn-soft-brand btn-sm" data-update-managed="dev.arkdock.app" ${!canPushUpdate || state.busyInstall || state.busyBootstrap ? "disabled" : ""} title="${en ? "Install or push latest ArkDock mobile build" : "拉取并更新最新版方舟坞到手机（调试直装 / 局域网降级推送）"}">${en ? "Update App" : "更新新版"}</button>`
+              : storeMatch
+                ? `<button class="btn ${storeUpdatable ? "btn-soft-amber" : "btn-secondary"} btn-sm" data-update-managed="${escapeHtml(m.bundleName)}" ${!canPushUpdate || state.busyInstall ? "disabled" : ""} title="${en ? "Download and update to latest store release" : "拉取商店最新版本并更新到手机（调试直装 / 局域网降级推送）"}">${storeUpdatable ? (en ? `Update v${escapeHtml((storeMatch.latestVersion || "").replace(/^v/i, ""))}` : `升级 v${escapeHtml((storeMatch.latestVersion || "").replace(/^v/i, ""))}`) : (en ? "Update Latest" : "更新最新")}</button>`
+                : "";
             const cacheMeta = m.cacheMb > 0
               ? `${m.cacheMb.toFixed(1)} MB ${en ? "cached" : "缓存"}`
               : `<span class="state-warn">${en ? "No local .hap cache" : "未缓存本地 .hap"}</span>`;
@@ -184,7 +196,8 @@ export function renderRenewTab(
                 </div>
                 <div class="bar-track"><div class="bar-fill ${barCls}" style="width:${pct}%;"></div></div>
               </div>
-              <div class="renew-col-center">
+              <div class="renew-col-center" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+                ${updateBtnHtml}
                 <button class="btn ${expired || soon ? "btn-soft-amber" : "btn-secondary"} btn-sm renew-action-btn" data-single-renew="${escapeHtml(m.bundleName)}" ${singleDisabled ? "disabled" : ""} title="${online ? (en ? "Resign and reinstall this app now" : "立即重签并覆盖安装此应用") : (en ? "Connect an online device first" : "请先连接在线设备")}">
                   ${singleBusy ? (en ? "Renewing…" : "续签中…") : (en ? "Renew" : "立即续签")}
                 </button>
@@ -281,6 +294,39 @@ export function bindRenewEvents(): void {
       state.busyRefresh = false;
       requestRender();
     }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-update-managed]").forEach((btn) => {
+    btn.onclick = async () => {
+      const pkg = btn.dataset.updateManaged || "";
+      if (!pkg || state.busyInstall) return;
+      if (pkg === "dev.arkdock.app") {
+        try {
+          const res = await Promise.race([
+            syncLatestMobileHap(undefined, false),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+          ]);
+          if (res && (res.status === "updated" || res.status === "up_to_date")) {
+            state.bundledMobile = await getBundledMobileInfo();
+          }
+        } catch {
+          // 离线时使用本地内置/已缓存最新包
+        }
+        const active = getActiveDevice();
+        const lanPeer = !active?.connected ? getOnlinePairedLanPeer(state.selectedUdid || undefined) : null;
+        await executeInstallPipeline({
+          bundleName: "dev.arkdock.app",
+          displayName: "方舟坞 ArkDock",
+          sourceType: active?.connected ? "ArkDock 官方更新" : "电脑端同步推送",
+          versionName: state.bundledMobile.versionName || "2.0.0",
+          keepOriginalBundle: true,
+          targetUdid: active?.connected ? active.udid : lanPeer?.deviceUdid,
+          preferLanPush: !active?.connected,
+        });
+        return;
+      }
+      await triggerInstallCheck(pkg, { forceFreshDownload: true });
+    };
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-single-renew]").forEach((btn) => {

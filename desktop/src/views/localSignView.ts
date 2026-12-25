@@ -143,6 +143,7 @@ function renderLocalHistorySection(loc: "zh" | "en", activeDevice: DeviceInfo | 
                         : `<span class="pill pill-muted">设备离线</span>`;
               const fileHint = h.sourceExists ? "源文件可用" : h.cacheExists ? "使用缓存副本" : "文件已失效";
               const canPush = h.sourceExists || h.cacheExists;
+              const lanPushReady = Boolean(state.lanStatus?.peers.some((p) => p.hasLanPairKey));
               const isInstalledHere = isInstalledStatus(h.deviceStatus);
               const footprintHint =
                 !isInstalledHere && h.installedDevices.length > 0
@@ -172,7 +173,7 @@ function renderLocalHistorySection(loc: "zh" | "en", activeDevice: DeviceInfo | 
                       ? `<button class="btn btn-soft-green btn-sm" data-local-hist-launch="${escapeHtml(h.signedBundleName)}">启动</button>`
                       : h.deviceStatus === "installed_older" || h.deviceStatus === "installed_diff"
                         ? `<button class="btn btn-soft-amber btn-sm" data-local-hist-push="${escapeHtml(h.signedBundleName)}" ${canPush ? "" : "disabled"}>更新推装</button>`
-                        : `<button class="btn btn-soft-brand btn-sm" data-local-hist-push="${escapeHtml(h.signedBundleName)}" ${canPush && activeDevice?.connected ? "" : "disabled"}>一键推装</button>`}
+                        : `<button class="btn btn-soft-brand btn-sm" data-local-hist-push="${escapeHtml(h.signedBundleName)}" ${canPush && (activeDevice?.connected || lanPushReady) ? "" : "disabled"}>${activeDevice?.connected ? "一键推装" : "推送到手机"}</button>`}
                     ${h.deviceStatus === "installed_same" && canPush ? `<button class="btn btn-secondary btn-sm" data-local-hist-push="${escapeHtml(h.signedBundleName)}">重装</button>` : ""}
                     ${canPush ? `<button class="btn btn-secondary btn-sm" data-local-hist-load="${escapeHtml(h.signedBundleName)}" title="载入到上方重新查看权限或修改包名">${en ? "Load" : "载入"}</button>` : ""}
                     ${canPush ? `<button class="btn btn-secondary btn-sm" data-local-hist-reveal="${escapeHtml(h.signedBundleName)}" title="在文件管理器中定位安装包">${en ? "Reveal" : "定位"}</button>` : ""}
@@ -191,7 +192,7 @@ function renderLocalHistorySection(loc: "zh" | "en", activeDevice: DeviceInfo | 
         <div style="min-width:0;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2 class="panel-title">${en ? "Local Sign History" : "本地自签历史"}</h2>
-            <span class="panel-meta">${activeDevice?.connected ? `${en ? "Device" : "当前设备"}：${escapeHtml(activeDevice.model)}` : (en ? "No device connected" : "当前未连接设备")}</span>
+            <span class="panel-meta">${activeDevice?.connected ? `${en ? "Device" : "当前设备"}：${escapeHtml(activeDevice.model)}` : (state.lanStatus?.peers.some((p) => p.hasLanPairKey) ? (en ? "LAN phone online · push to phone" : "局域网手机在线 · 将自动推送至手机自签列表") : (en ? "No device connected" : "当前未连接设备"))}</span>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">

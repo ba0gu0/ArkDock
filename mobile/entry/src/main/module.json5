@@ -44,8 +44,67 @@
             "uris": [
               {
                 "scheme": "file",
+                "type": "openharmony.hap",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "openharmony.package",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
                 "pathRegex": ".*\\.arksync",
-                "type": "*/*"
+                "type": "general.file",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              }
+            ]
+          },
+          {
+            "entities": ["entity.system.default"],
+            "actions": ["ohos.want.action.viewData"],
+            "uris": [
+              {
+                "scheme": "file",
+                "type": "application/vnd.harmonyos.hap",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "application/x-hap",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "application/octet-stream",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "application/binary",
+                "linkFeature": "FileOpen",
+                "maxFileSupported": 1
+              }
+            ]
+          },
+          {
+            "actions": ["ohos.want.action.sendData"],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "openharmony.hap",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.file",
+                "maxFileSupported": 1
               }
             ]
           }

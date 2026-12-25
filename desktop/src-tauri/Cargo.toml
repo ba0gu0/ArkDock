@@ -1,6 +1,6 @@
 [package]
 name = "arkdock-desktop"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 edition = "2021"
 
 [lib]
@@ -21,6 +21,10 @@ bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sha2 = "0.10"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 if-addrs = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 poc3-deveco-cert-extractor = { path = "../../poc/poc3-deveco-cert-extractor" }

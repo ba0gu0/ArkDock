@@ -1,7 +1,5 @@
-use crate::hdc;
 use crate::storage::{self, LocalSessionSummary};
-use crate::updater;
-use std::time::Duration;
+use crate::updater::url_http::{http_get_text, http_post_form_text};
 
 fn is_masked_name(name: &str) -> bool {
     let t = name.trim();
@@ -11,16 +9,6 @@ fn is_masked_name(name: &str) -> bool {
 fn is_http_url(url: &str) -> bool {
     let t = url.trim();
     t.starts_with("http://") || t.starts_with("https://")
-}
-
-fn curl_json(args: &[String]) -> Option<serde_json::Value> {
-    let curl = updater::curl_path();
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = hdc::run_cmd_with_timeout(&curl, &refs, Duration::from_secs(12)).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
 }
 
 struct JwCheckInfo {
@@ -36,24 +24,17 @@ fn query_jw_token_check(login_host: &str, jwt: &str) -> Option<JwCheckInfo> {
         "{}/authrouter/auth/api/jwToken/check",
         login_host.trim_end_matches('/')
     );
-    let args = vec![
-        "-sS".to_string(),
-        "-L".to_string(),
-        "--connect-timeout".to_string(),
-        "8".to_string(),
-        "--max-time".to_string(),
-        "10".to_string(),
-        "-H".to_string(),
-        format!("jwtToken: {jwt}"),
-        "-H".to_string(),
-        "refresh: true".to_string(),
-        "-H".to_string(),
-        "accept-language: zh-CN".to_string(),
-        "-H".to_string(),
-        "User-Agent: Chrome/49.0.2623.75".to_string(),
-        url,
-    ];
-    let v = curl_json(&args)?;
+    let raw = http_get_text(
+        &url,
+        &[
+            ("jwtToken", jwt),
+            ("refresh", "true"),
+            ("accept-language", "zh-CN"),
+            ("User-Agent", "Chrome/49.0.2623.75"),
+        ],
+    )
+    .ok()?;
+    let v = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
     if !v.get("status").and_then(|x| x.as_bool()).unwrap_or(false) {
         return None;
     }
@@ -68,26 +49,13 @@ fn query_jw_token_check(login_host: &str, jwt: &str) -> Option<JwCheckInfo> {
 }
 
 fn query_huawei_account_get_info(access_token: &str) -> Option<(String, String)> {
-    let args = vec![
-        "-sS".to_string(),
-        "-L".to_string(),
-        "--connect-timeout".to_string(),
-        "8".to_string(),
-        "--max-time".to_string(),
-        "10".to_string(),
-        "-X".to_string(),
-        "POST".to_string(),
-        "-H".to_string(),
-        "Content-Type: application/x-www-form-urlencoded".to_string(),
-        "-H".to_string(),
-        "User-Agent: Chrome/49.0.2623.75".to_string(),
-        "--data-urlencode".to_string(),
-        format!("access_token={access_token}"),
-        "--data-urlencode".to_string(),
-        "getNickName=1".to_string(),
-        "https://account.cloud.huawei.com/rest.php?nsp_svc=GOpen.User.getInfo".to_string(),
-    ];
-    let v = curl_json(&args)?;
+    let raw = http_post_form_text(
+        "https://account.cloud.huawei.com/rest.php?nsp_svc=GOpen.User.getInfo",
+        &[("User-Agent", "Chrome/49.0.2623.75")],
+        &[("access_token", access_token), ("getNickName", "1")],
+    )
+    .ok()?;
+    let v = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
     if v.get("error").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
         return None;
     }
@@ -112,24 +80,18 @@ fn query_ups_team_name(agc_ups_host: &str, user_id: &str, access_token: &str) ->
         "{}/api/ups/user-permission-service/v1/user-team-list",
         agc_ups_host.trim_end_matches('/')
     );
-    let args = vec![
-        "-sS".to_string(),
-        "-L".to_string(),
-        "--connect-timeout".to_string(),
-        "8".to_string(),
-        "--max-time".to_string(),
-        "10".to_string(),
-        "-H".to_string(),
-        format!("uid: {user_id}"),
-        "-H".to_string(),
-        format!("oauth2Token: {access_token}"),
-        "-H".to_string(),
-        "accept-language: zh-CN".to_string(),
-        "-H".to_string(),
-        "User-Agent: Chrome/49.0.2623.75".to_string(),
-        url,
-    ];
-    let Some(v) = curl_json(&args) else {
+    let Ok(raw) = http_get_text(
+        &url,
+        &[
+            ("uid", user_id),
+            ("oauth2Token", access_token),
+            ("accept-language", "zh-CN"),
+            ("User-Agent", "Chrome/49.0.2623.75"),
+        ],
+    ) else {
+        return String::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return String::new();
     };
     v.get("teams")

@@ -31,7 +31,7 @@ export struct LanPairPinOverlay {
           .fontColor($r('app.color.text_muted'))
           .textAlign(TextAlign.Center)
 
-        Button('取消配对')
+        Button('取消配对', { type: ButtonType.Normal })
           .width('100%')
           .height(40)
           .fontSize(14)

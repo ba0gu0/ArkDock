@@ -26,6 +26,7 @@ import {
   runDesktopHeartbeat,
   runEncryptedIncrementalPull
 } from './DesktopHeartbeatService';
+import { PendingHapTransferNotice } from './LanHapPullService';
 
 export interface IndexSyncBridge {
   getManualPort: () => string;
@@ -39,6 +40,7 @@ export interface IndexSyncBridge {
   setPendingPreview: (v: SyncPreviewInfo | null) => void;
   getBusySyncAction: () => boolean;
   setBusySyncAction: (v: boolean) => void;
+  onIncomingPcHap?: (host: string, port: number, udid: string, key: string, notice: PendingHapTransferNotice) => void;
 }
 
 export class IndexSyncController {
@@ -63,20 +65,14 @@ export class IndexSyncController {
   }
 
   async checkFirstRunOnboarding(): Promise<void> {
-    if (!ArkDockDb.isReady()) {
-      return;
-    }
+    if (!ArkDockDb.isReady()) return;
     const done = await ArkDockDb.getSetting('onboardingDone');
-    if (!done && !this.ui.loggedIn && this.ui.managedApps.length === 0) {
-      this.ui.showOnboarding = true;
-    }
+    if (!done && !this.ui.loggedIn && this.ui.managedApps.length === 0) this.ui.showOnboarding = true;
   }
 
   finishOnboarding(): void {
     this.ui.showOnboarding = false;
-    if (ArkDockDb.isReady()) {
-      void ArkDockDb.setSetting('onboardingDone', '1');
-    }
+    if (ArkDockDb.isReady()) void ArkDockDb.setSetting('onboardingDone', '1');
   }
 
   async handleOpenSystemAbout(): Promise<void> { this.ctrl.showToast((await openSystemAboutPage()).message); }
@@ -132,7 +128,7 @@ export class IndexSyncController {
       this.bridge.setDiscoveredDesktops(outcome.peers);
 
       if (outcome.online && outcome.syncNeeded && lanPairKey.length === 64 &&
-        !this.pullInFlight && !this.ui.busyOnDeviceInstall && !this.bridge.getBusySyncAction()) {
+        !this.pullInFlight && !this.ui.busyOnDeviceInstall && !this.ui.repoRefreshing && !this.bridge.getBusySyncAction()) {
         this.pullInFlight = true;
         void runEncryptedIncrementalPull(outcome.activeHost, outcome.activePort, udid, lanPairKey, outcome.pendingTaskId, {
           filesDir: AppStorage.get<string>('sandboxFilesDir') ?? '',
@@ -141,6 +137,10 @@ export class IndexSyncController {
           onLog: (lvl: 'info' | 'ok' | 'warn' | 'err', msg: string) => { this.ctrl.appendLog(lvl, msg); },
           onSyncSummary: (s: string) => { this.ui.lastSyncSummary = s; }
         }).finally(() => { this.pullInFlight = false; });
+      }
+      if (outcome.online && outcome.pendingHap && lanPairKey.length === 64 &&
+        !this.ui.busyOnDeviceInstall && !this.ui.busyDownloadId && this.bridge.onIncomingPcHap) {
+        this.bridge.onIncomingPcHap(outcome.activeHost, outcome.activePort, udid, lanPairKey, outcome.pendingHap);
       }
     } finally {
       this.livenessBusy = false;
@@ -254,7 +254,7 @@ export class IndexSyncController {
 
   private applyConnectedDesktop(info: DesktopPeerInfo): void {
     const isUsb = info.lanIp === '127.0.0.1';
-    const updated = LanSyncServer.upsertDesktopPeer(info);
+    const updated = isUsb ? LanSyncServer.upsertDesktopPeer(info) : LanSyncServer.replaceLanDesktopPeer(info);
     this.bridge.setDiscoveredDesktops(updated);
     this.ui.pcOnline = true;
     this.ui.pcTransport = isUsb ? 'usb_rport' : 'lan';
@@ -350,6 +350,7 @@ export class IndexSyncController {
     this.ui.pcConnectProgress = 22;
     this.ui.pcConnectStage = '正在连接电脑端…';
     this.ui.pcConnectDetail = `共 ${qr.ips.length} 个候选地址，准备探测端口 :${qr.port}`;
+    let shouldRefreshAfterQr = false;
     try {
       this.ctrl.appendLog('info', `扫码解析成功，探测 ${qr.ips.join(', ')}:${qr.port}`);
       const probeList = qr.ips.slice();
@@ -371,25 +372,33 @@ export class IndexSyncController {
         return;
       }
       this.ui.pcConnectProgress = 84;
-      this.ui.pcConnectStage = '正在校验安全令牌并注册本机…';
+      this.ui.pcConnectStage = '正在校验安全令牌与配对身份…';
       this.ui.pcConnectDetail = `${info.lanIp}:${info.lanPort}`;
       const udid = this.ui.fullDeviceUdid || this.ui.boundDeviceUdid || 'ohos_device';
+      let lanPairKey = AppStorage.get<string>('lanPairKey') ?? '';
+      if (lanPairKey.length !== 64 && ArkDockDb.isReady()) {
+        lanPairKey = await ArkDockDb.getSetting('lanPairKey', '');
+        if (lanPairKey.length === 64) AppStorage.setOrCreate('lanPairKey', lanPairKey);
+      }
       const res = await registerPhoneBeacon(
-        info.lanIp,
-        info.lanPort,
-        udid,
-        this.ui.deviceModelName,
-        18997,
-        qr.token
+        info.lanIp, info.lanPort, udid, this.ui.deviceModelName, 18997, qr.token, lanPairKey
       );
       if (res.ok) {
         this.applyConnectedDesktop(info);
-        this.ui.lastSyncSummary = `已连接电脑 ${info.lanIp}:${info.lanPort}`;
         this.ui.pcConnectState = 'success';
         this.ui.pcConnectProgress = 100;
-        this.ui.pcConnectStage = '已成功连接电脑端';
-        this.ui.pcConnectDetail = `${info.lanIp}:${info.lanPort} · 双向在线状态已同步`;
-        this.ctrl.appendLog('ok', `扫码安全连接成功：${info.lanIp}:${info.lanPort}`);
+        if (res.mutualVerified) {
+          this.ui.lastSyncSummary = `已自动重连电脑 ${info.lanIp}:${info.lanPort}`;
+          this.ui.pcConnectStage = '已识别已配对电脑 · 已自动重连';
+          this.ui.pcConnectDetail = `${info.lanIp}:${info.lanPort} · 电脑地址已更新，无需重新配对`;
+          this.ctrl.appendLog('ok', `扫码识别已配对电脑并更新地址：${info.lanIp}:${info.lanPort}`);
+          shouldRefreshAfterQr = true;
+        } else {
+          this.ui.lastSyncSummary = `已连接电脑 ${info.lanIp}:${info.lanPort}`;
+          this.ui.pcConnectStage = '已连接电脑端，等待 6 位码配对';
+          this.ui.pcConnectDetail = `${info.lanIp}:${info.lanPort} · 电脑端将自动弹出配对码验证`;
+          this.ctrl.appendLog('ok', `扫码安全连接成功：${info.lanIp}:${info.lanPort}（等待安全配对）`);
+        }
       } else {
         this.ui.pcConnectState = 'error';
         this.ui.pcConnectProgress = 100;
@@ -399,6 +408,9 @@ export class IndexSyncController {
       }
     } finally {
       this.bridge.setBusyConnectLan(false);
+    }
+    if (shouldRefreshAfterQr) {
+      void this.refreshDesktopLiveness(false);
     }
   }
 
@@ -423,7 +435,7 @@ export class IndexSyncController {
     }
     this.bridge.setBusySyncAction(true);
     if (!userConfirmed) {
-      this.ui.onDeviceStageText = '正在接收并写入电脑同步数据…';
+      this.ctrl.showToast('正在同步电脑软件源与应用列表…');
     }
     try {
       const filesDir = AppStorage.get<string>('sandboxFilesDir') ?? '';
@@ -441,10 +453,11 @@ export class IndexSyncController {
       this.bridge.setPendingEnvelope(null);
       this.bridge.setPendingPreview(null);
       if (res.ok) {
+        this.ui.lastSyncSummary = '已完成电脑端软件源与应用列表同步';
         this.ctrl.showToast(
-          userConfirmed
+          res.sealedCount > 0
             ? `已确认配对并写入 HUKS（${res.userName || this.ui.accountName}，封存 ${res.sealedCount} 项）`
-            : `已完成电脑双向同步（${res.userName || this.ui.accountName}，封存 ${res.sealedCount} 项）`
+            : '已完成电脑软件源与应用列表同步'
         );
         void this.refreshDesktopLiveness(false);
       } else {
@@ -452,9 +465,6 @@ export class IndexSyncController {
       }
     } finally {
       this.bridge.setBusySyncAction(false);
-      if (!userConfirmed) {
-        this.ui.onDeviceStageText = '';
-      }
     }
   }
 

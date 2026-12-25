@@ -1,5 +1,6 @@
 #include "arkdock/hap_inspector.hpp"
 #include "arkdock/hdc_discover.hpp"
+#include "arkdock/release_policy.hpp"
 #include "arkdock/renew_policy.hpp"
 #include "napi/native_api.h"
 
@@ -178,6 +179,49 @@ static napi_value RewriteHapBundle(napi_env env, napi_callback_info info) {
   return obj;
 }
 
+static napi_value CompareVersions(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string a = argc >= 1 ? getUtf8String(env, args[0]) : "";
+  std::string b = argc >= 2 ? getUtf8String(env, args[1]) : "";
+  napi_value result = nullptr;
+  napi_create_int32(env, arkdock::ReleasePolicy::compareVersions(a, b), &result);
+  return result;
+}
+
+static napi_value IsPrereleaseVersion(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string v = argc >= 1 ? getUtf8String(env, args[0]) : "";
+  napi_value result = nullptr;
+  napi_get_boolean(env, arkdock::ReleasePolicy::isPrereleaseVersion(v), &result);
+  return result;
+}
+
+static napi_value MatchesExpectedHapVersion(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2] = {nullptr, nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string hapVer = argc >= 1 ? getUtf8String(env, args[0]) : "";
+  std::string expVer = argc >= 2 ? getUtf8String(env, args[1]) : "";
+  napi_value result = nullptr;
+  napi_get_boolean(env, arkdock::ReleasePolicy::matchesExpectedHapVersion(hapVer, expVer), &result);
+  return result;
+}
+
+static napi_value EvaluateReleaseJson(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  std::string req = argc >= 1 ? getUtf8String(env, args[0]) : "{}";
+  std::string out = arkdock::ReleasePolicy::evaluateReleaseJson(req);
+  napi_value result = nullptr;
+  napi_create_string_utf8(env, out.c_str(), NAPI_AUTO_LENGTH, &result);
+  return result;
+}
+
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor desc[] = {
@@ -187,6 +231,10 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"suggestCoexistBundleName", nullptr, SuggestCoexistBundleName, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"inspectHap", nullptr, InspectHap, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"rewriteHapBundle", nullptr, RewriteHapBundle, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"compareVersions", nullptr, CompareVersions, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"isPrereleaseVersion", nullptr, IsPrereleaseVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"matchesExpectedHapVersion", nullptr, MatchesExpectedHapVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"evaluateReleaseJson", nullptr, EvaluateReleaseJson, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
   return exports;

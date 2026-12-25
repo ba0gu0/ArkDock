@@ -48,6 +48,44 @@ export function renderLanQrModal(loc: ResolvedLocale): string {
     </div>`;
 }
 
+export function renderLanPinModal(loc: ResolvedLocale): string {
+  const activePin = state.lanPinPair;
+  if (!activePin) return "";
+  const digits = activePin.pinInput.padEnd(6, " ").slice(0, 6).split("");
+  const title = loc === "en" ? "LAN Security Pairing" : "局域网安全配对";
+  const hint = loc === "en"
+    ? `Connected to ${activePin.model} (${activePin.peerIp}). Enter the 6-digit PIN shown on your phone (valid 60s).`
+    : `已连接 ${activePin.model}（${activePin.peerIp}），请输入手机屏幕显示的 6 位配对码（60 秒内有效）：`;
+  const confirmText = activePin.busy
+    ? (loc === "en" ? "Verifying…" : "验证中…")
+    : (loc === "en" ? "Verify & Pair" : "验证配对");
+  const cancelText = loc === "en" ? "Cancel" : "取消";
+  return `
+    <div class="modal-backdrop open" id="lanPinBackdrop">
+      <section class="modal-box qr-box" role="dialog" aria-modal="true" aria-labelledby="lanPinTitle">
+        <div class="qr-heading">
+          <h2 class="panel-title" id="lanPinTitle">${title}</h2>
+          <button class="icon-action" id="btnCloseLanPin" ${activePin.busy ? "disabled" : ""} aria-label="${cancelText}">
+            ×
+          </button>
+        </div>
+        <div class="row-sub">${escapeHtml(hint)}</div>
+        <div class="pin-cells" id="lanPinCells" style="justify-content:center;">
+          ${digits
+            .map(
+              (ch, i) =>
+                `<input class="pin-cell" id="lanPinCell-${i}" data-pin-idx="${i}" maxlength="1" inputmode="numeric" value="${ch.trim()}" ${activePin.busy ? "disabled" : ""} />`
+            )
+            .join("")}
+        </div>
+        <div style="display:flex;gap:8px;justify-content:center;width:100%;">
+          <button class="btn btn-secondary" id="btnCancelLanPin" ${activePin.busy ? "disabled" : ""}>${cancelText}</button>
+          <button class="btn btn-primary" id="btnConfirmLanPin" ${activePin.busy ? "disabled" : ""}>${confirmText}</button>
+        </div>
+      </section>
+    </div>`;
+}
+
 async function openOrRefreshQr(): Promise<void> {
   state.showQrModal = true;
   if (state.busyQrToken) {

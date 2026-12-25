@@ -1,5 +1,6 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { SandboxCacheStats } from '../model/UiModels';
+import { clearMemoryReadmeCache } from '../services/ReadmeService';
 
 export class CacheManager {
   static formatBytes(bytes: number): string {
@@ -69,7 +70,12 @@ export class CacheManager {
     } catch {
       // 忽略
     }
-    const subDirs = [`${filesDir}/picked_haps`, `${filesDir}/arksync_imports`];
+    const subDirs = [
+      `${filesDir}/picked_haps`,
+      `${filesDir}/received_haps`,
+      `${filesDir}/arksync_imports`,
+      `${filesDir}/readme_cache`
+    ];
     for (let i = 0; i < subDirs.length; i++) {
       const res = CacheManager.scanDirBytes(subDirs[i]);
       fileCount += res[0];
@@ -110,7 +116,12 @@ export class CacheManager {
     } catch {
       // 忽略
     }
-    const subDirs = [`${filesDir}/picked_haps`, `${filesDir}/arksync_imports`];
+    const subDirs = [
+      `${filesDir}/picked_haps`,
+      `${filesDir}/received_haps`,
+      `${filesDir}/arksync_imports`,
+      `${filesDir}/readme_cache`
+    ];
     for (let i = 0; i < subDirs.length; i++) {
       const dir = subDirs[i];
       try {
@@ -135,6 +146,7 @@ export class CacheManager {
         // 忽略
       }
     }
+    clearMemoryReadmeCache();
     return {
       fileCount: removedCount,
       totalBytes: removedBytes,

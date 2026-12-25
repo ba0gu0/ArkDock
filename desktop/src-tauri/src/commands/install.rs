@@ -1,7 +1,8 @@
 use crate::commands::hap::inspect_local_hap_sync;
 use crate::commands::install_stages::{stage1_prepare_hap, stage5_record_ledger};
-use crate::{hdc, storage, updater};
+use crate::{hap_transfer, hdc, storage, sync_server, updater};
 use serde::Serialize;
+use std::time::Duration;
 use tauri::Emitter;
 
 #[derive(Debug, Clone, Serialize)]
@@ -17,6 +18,12 @@ pub struct InstallProgressEvent {
     pub status: String,
     pub device_udid: String,
     pub connect_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_speed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_size: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +34,7 @@ pub struct InstallPipelineResult {
     pub device_udid: String,
     pub connect_key: String,
     pub installed_on_device: bool,
+    pub pushed_to_phone: bool,
     pub summary: String,
 }
 
@@ -43,21 +51,40 @@ pub fn emit_install_progress(
     dev_udid: &str,
     conn_key: &str,
 ) {
-    let _ = app.emit(
-        "install-progress",
-        InstallProgressEvent {
-            bundle_name: cur_bundle.to_string(),
-            display_name: display_name.to_string(),
-            stage_index,
-            total_stages: 5,
-            stage_label: stage_label.to_string(),
-            detail: detail.to_string(),
-            pct,
-            status: status.to_string(),
-            device_udid: dev_udid.to_string(),
-            connect_key: conn_key.to_string(),
-        },
-    );
+    emit_install_event(app, display_name, cur_bundle, stage_index, stage_label, detail, pct, status, dev_udid, conn_key, None, None, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_install_transfer_progress(
+    app: &tauri::AppHandle,
+    display_name: &str,
+    cur_bundle: &str,
+    stage_index: u8,
+    stage_label: &str,
+    detail: &str,
+    pct: u8,
+    dev_udid: &str,
+    conn_key: &str,
+    transfer_pct: Option<u8>,
+    transfer_speed: Option<String>,
+    transfer_size: Option<String>,
+) {
+    emit_install_event(app, display_name, cur_bundle, stage_index, stage_label, detail, pct, "running", dev_udid, conn_key, transfer_pct, transfer_speed, transfer_size);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_install_event(
+    app: &tauri::AppHandle, display_name: &str, cur_bundle: &str, stage_index: u8,
+    stage_label: &str, detail: &str, pct: u8, status: &str, dev_udid: &str, conn_key: &str,
+    transfer_pct: Option<u8>, transfer_speed: Option<String>, transfer_size: Option<String>,
+) {
+    let _ = app.emit("install-progress", InstallProgressEvent {
+        bundle_name: cur_bundle.to_string(), display_name: display_name.to_string(),
+        stage_index, total_stages: 5, stage_label: stage_label.to_string(),
+        detail: detail.to_string(), pct, status: status.to_string(),
+        device_udid: dev_udid.to_string(), connect_key: conn_key.to_string(),
+        transfer_pct, transfer_speed, transfer_size,
+    });
 }
 
 pub(crate) fn select_target_device<'a>(
@@ -79,6 +106,132 @@ pub(crate) fn select_target_device<'a>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_lan_hap_push_fallback(
+    app: &tauri::AppHandle,
+    peer: &sync_server::LanPeerInfo,
+    bundle_name: String,
+    display_name: String,
+    version_name: Option<String>,
+    size_mb: Option<f64>,
+    local_hap_path: Option<String>,
+    remote_hap_url: Option<String>,
+    keep_original_bundle: bool,
+    allow_cache: bool,
+) -> Result<InstallPipelineResult, String> {
+    let resolved_udid = peer.device_udid.clone();
+    let conn_label = format!("LAN {}", peer.ip);
+    let cache_dir = storage::arkdock_data_dir().join("cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let safe_file = bundle_name.replace(['/', '\\', ' ', ':'], "_");
+    let cached_hap = cache_dir.join(format!("{safe_file}.hap"));
+
+    let prepared = stage1_prepare_hap(
+        app,
+        &display_name,
+        bundle_name,
+        version_name.unwrap_or_else(|| "1.0.0".to_string()),
+        size_mb.unwrap_or(12.0),
+        local_hap_path.as_deref(),
+        remote_hap_url.as_deref(),
+        &resolved_udid,
+        keep_original_bundle,
+        allow_cache,
+        &cache_dir,
+        &cached_hap,
+    )?;
+    let resolved_bundle = prepared.bundle_name;
+    let resolved_version = prepared.version_name;
+    let is_self_update = resolved_bundle == "dev.arkdock.app";
+
+    emit_install_progress(
+        app,
+        &display_name,
+        &resolved_bundle,
+        2,
+        "准备局域网推送包",
+        "未连接调试模式，已自动降级为电脑局域网同步推送（跳过电脑端签名，由手机端自签安装）",
+        42,
+        "running",
+        &resolved_udid,
+        &conn_label,
+    );
+
+    let notice = hap_transfer::stage_hap_transfer(
+        &resolved_udid,
+        &prepared.hap_path,
+        &display_name,
+        &resolved_bundle,
+        &resolved_version,
+        is_self_update,
+        keep_original_bundle,
+    )
+    .map_err(|e| {
+        emit_install_progress(
+            app, &display_name, &resolved_bundle, 2, "准备局域网推送包", &e, 42, "error", &resolved_udid, &conn_label,
+        );
+        e
+    })?;
+
+    emit_install_progress(
+        app, &display_name, &resolved_bundle, 3, "锁定局域网在线手机",
+        &format!("已锁定已配对手机 {}（{} · {:.1} MB），等待手机心跳接单…", peer.model, peer.ip, prepared.size_mb),
+        62, "running", &resolved_udid, &conn_label,
+    );
+    emit_install_progress(
+        app, &display_name, &resolved_bundle, 4, "推送安装包至手机自签列表",
+        &format!("正在通过局域网传输 {} 至 {}…", display_name, peer.model),
+        80, "running", &resolved_udid, &conn_label,
+    );
+
+    let ack = hap_transfer::wait_for_hap_transfer_ack(
+        &resolved_udid, &notice.transfer_id, Duration::from_secs(180),
+        |p| {
+            let detail = if p.verifying {
+                format!("已传输 {}，等待手机端 {} 校验 SHA-256 并加入自签列表…", p.size_label, peer.model)
+            } else {
+                format!("正在向 {} 传输安装包…", peer.model)
+            };
+            emit_install_transfer_progress(
+                app, &display_name, &resolved_bundle, 4, "推送安装包至手机自签列表",
+                &detail, 80, &resolved_udid, &conn_label,
+                Some(p.percent), Some(p.speed_label), Some(p.size_label),
+            );
+        },
+    ).map_err(|e| {
+        emit_install_progress(
+            app, &display_name, &resolved_bundle, 4, "推送安装包至手机自签列表", &e, 80, "error", &resolved_udid, &conn_label,
+        );
+        e
+    })?;
+
+    if !ack.ok {
+        let err = if ack.message.is_empty() { "手机端接收安装包校验失败".to_string() } else { ack.message };
+        emit_install_progress(
+            app, &display_name, &resolved_bundle, 4, "推送安装包至手机自签列表", &err, 88, "error", &resolved_udid, &conn_label,
+        );
+        return Err(err);
+    }
+
+    let summary = format!(
+        "已通过局域网将 {} v{} 推送至 {}「本地自签」列表，请在手机端弹窗点击安装",
+        display_name, resolved_version, peer.model
+    );
+    emit_install_progress(
+        app, &display_name, &resolved_bundle, 5, "已推送至手机端", &summary, 100, "done", &resolved_udid, &conn_label,
+    );
+
+    Ok(InstallPipelineResult {
+        bundle_name: resolved_bundle,
+        display_name,
+        device_udid: resolved_udid,
+        connect_key: conn_label,
+        installed_on_device: false,
+        pushed_to_phone: true,
+        summary,
+    })
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn run_app_install_pipeline(
@@ -93,25 +246,54 @@ pub async fn run_app_install_pipeline(
     udid: Option<String>,
     keep_original_bundle: bool,
     use_cache: Option<bool>,
+    prefer_lan_push: Option<bool>,
 ) -> Result<InstallPipelineResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let target_udid_hint = udid.clone().unwrap_or_default();
-        // 先校验目标设备在线状态，避免耗费流量下载后再因无设备或目标设备离线而失败
+        let allow_cache = use_cache.unwrap_or(true);
         let devices = hdc::list_devices();
-        let matched = match select_target_device(&devices, udid.as_deref()) {
+        let debug_match = if prefer_lan_push.unwrap_or(false) {
+            Err("prefer_lan_push".to_string())
+        } else {
+            select_target_device(&devices, udid.as_deref())
+        };
+        let matched = match debug_match {
             Ok(d) => d,
-            Err(err) => {
-                emit_install_progress(
-                    &app, &display_name, &bundle_name, 1, "校验目标设备", &err, 10, "error", &target_udid_hint, "",
-                );
-                return Err(err);
+            Err(debug_err) => {
+                let lan_status = sync_server::get_lan_sync_status();
+                match hap_transfer::select_lan_fallback_peer(&lan_status.peers, udid.as_deref()) {
+                    Ok(peer) => {
+                        return run_lan_hap_push_fallback(
+                            &app,
+                            peer,
+                            bundle_name,
+                            display_name,
+                            version_name,
+                            size_mb,
+                            local_hap_path,
+                            remote_hap_url,
+                            keep_original_bundle,
+                            allow_cache,
+                        );
+                    }
+                    Err(lan_err) => {
+                        let err = if prefer_lan_push.unwrap_or(false) || !lan_status.peers.is_empty() || devices.is_empty() {
+                            lan_err
+                        } else {
+                            debug_err
+                        };
+                        emit_install_progress(
+                            &app, &display_name, &bundle_name, 1, "校验目标设备", &err, 10, "error", &target_udid_hint, "",
+                        );
+                        return Err(err);
+                    }
+                }
             }
         };
         let resolved_udid = matched.udid.clone();
         let connect_key = matched.connect_key.clone();
         let transport_label = if matched.transport == "wireless" { "无线调试" } else { "有线 USB" };
 
-        let allow_cache = use_cache.unwrap_or(true);
         let cache_dir = storage::arkdock_data_dir().join("cache");
         let sign_work_dir = storage::arkdock_data_dir().join("sign_work");
         let _ = std::fs::create_dir_all(&cache_dir);
@@ -255,6 +437,7 @@ pub async fn run_app_install_pipeline(
             device_udid: resolved_udid,
             connect_key,
             installed_on_device: true,
+            pushed_to_phone: false,
             summary,
         })
     })
@@ -282,6 +465,7 @@ mod tests {
             hdc_path: "hdc".to_string(),
             bootstrapped: true,
             arkdock_version: Some("2.0.0".to_string()),
+            arkdock_version_code: Some(2000003),
             first_transport: None,
             last_transport: Some("usb".to_string()),
             transport_switched: false,

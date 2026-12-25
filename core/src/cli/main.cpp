@@ -1,6 +1,7 @@
 #include "arkdock/cred_inspector.hpp"
 #include "arkdock/hap_inspector.hpp"
 #include "arkdock/hdc_discover.hpp"
+#include "arkdock/release_policy.hpp"
 #include "arkdock/renew_policy.hpp"
 #include "arkdock/lan_pair_crypto.hpp"
 #include "arkdock/source_parser.hpp"
@@ -42,7 +43,7 @@ std::string jsonStrArray(const std::vector<std::string>& items) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::cerr << "Usage: arkdock_core_cli <sha256|check-confirm|encrypt-arksync|decrypt-arksync|verify-source|inspect-hap|rewrite-hap|inspect-cert|scan-hdc>\n";
+    std::cerr << "Usage: arkdock_core_cli <sha256|check-confirm|encrypt-arksync|decrypt-arksync|verify-source|inspect-hap|rewrite-hap|inspect-cert|verify-p12|eval-release|scan-hdc>\n";
     return 2;
   }
   const std::string cmd = argv[1];
@@ -140,6 +141,36 @@ int main(int argc, char** argv) {
               << "\",\"validDays\":" << res.validDays
               << ",\"checkedKeystore\":" << (res.checkedKeystore ? "true" : "false")
               << ",\"matchesKeystore\":" << (res.matchesKeystore ? "true" : "false") << "}\n";
+    return 0;
+  }
+
+  if (cmd == "verify-p12" && (argc == 3 || argc == 4)) {
+    std::string pwd;
+    if (argc == 4) {
+      pwd = argv[3];
+    } else if (const char* envPwd = std::getenv("ARKDOCK_P12_PWD")) {
+      pwd = envPwd;
+    }
+    std::string pubKeySha;
+    std::string err;
+    if (!arkdock::CredInspector::computeP12PubKeySha256(argv[2], pwd, pubKeySha, err)) {
+      std::cerr << "ERR: " << err << "\n";
+      return 1;
+    }
+    std::cout << "{\"unlocked\":true,\"pubKeySha256\":\"" << jsonEscape(pubKeySha) << "\"}\n";
+    return 0;
+  }
+
+  if (cmd == "eval-release" && (argc == 2 || argc == 3)) {
+    std::ostringstream ss;
+    if (argc == 3) {
+      std::ifstream in(argv[2], std::ios::binary);
+      if (!in) return 1;
+      ss << in.rdbuf();
+    } else {
+      ss << std::cin.rdbuf();
+    }
+    std::cout << arkdock::ReleasePolicy::evaluateReleaseJson(ss.str()) << "\n";
     return 0;
   }
 

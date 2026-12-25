@@ -110,9 +110,10 @@ export struct SyncConfirmOverlay {
         }
 
         Row({ space: 10 }) {
-          Button('拒绝', { type: ButtonType.Capsule })
+          Button('拒绝', { type: ButtonType.Normal })
             .layoutWeight(1)
             .height(42)
+            .borderRadius(10)
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .enabled(!this.busy)
@@ -120,9 +121,10 @@ export struct SyncConfirmOverlay {
             .fontColor($r('app.color.text_primary'))
             .onClick(() => { this.onReject(); })
 
-          Button(this.busy ? '处理中…' : (this.preview.hasCreds ? '确认并写入 HUKS' : '确认同步'), { type: ButtonType.Capsule })
+          Button(this.busy ? '处理中…' : (this.preview.hasCreds ? '确认并写入 HUKS' : '确认同步'), { type: ButtonType.Normal })
             .layoutWeight(1.5)
             .height(42)
+            .borderRadius(10)
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
             .enabled(!this.busy && this.preview.decodeWarning.length === 0)

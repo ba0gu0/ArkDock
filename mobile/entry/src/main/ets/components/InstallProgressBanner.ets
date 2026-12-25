@@ -2,6 +2,10 @@
 export struct InstallProgressOverlay {
   @Prop stageText: string = '';
   @Prop isStoreDownload: boolean = false;
+  @Prop isInstalling: boolean = true;
+  @Prop downloadPercent: number = -1;
+  @Prop downloadSpeedText: string = '';
+  @Prop downloadSizeText: string = '';
   @Prop resultState: string = 'idle'; // 'idle' | 'success' | 'error'
   @Prop resultTitle: string = '';
   @Prop resultAppName: string = '';
@@ -12,11 +16,25 @@ export struct InstallProgressOverlay {
   onLaunchInstalled: (bundleName: string) => void = () => {};
   onConfirmClose: () => void = () => {};
 
+  private isPcPushTransfer(): boolean {
+    const s = this.stageText || '';
+    return s.includes('电脑推送') || s.includes('校验电脑包');
+  }
+
+  private isTransferOnlyFlow(): boolean {
+    return this.isPcPushTransfer() || (this.isStoreDownload && !this.isInstalling);
+  }
+
   private parseStepIndex(): number {
     if (this.resultState === 'success') {
       return 4;
     }
     const s = this.stageText || '';
+    if (this.isPcPushTransfer()) {
+      if (s.includes('入库') || s.includes('自签列表')) return 3;
+      if (s.includes('校验')) return 2;
+      return 1;
+    }
     const match = s.match(/(\d)\s*\/\s*4/);
     if (match && match[1]) {
       return Number(match[1]);
@@ -56,6 +74,9 @@ export struct InstallProgressOverlay {
       return this.resultTitle || '安装未完成';
     }
     const s = this.stageText || '';
+    if (this.isPcPushTransfer()) {
+      return '正在接收电脑推送';
+    }
     if (this.isStoreDownload || s.includes('下载') || s.includes('Release')) {
       return '正在下载安装包';
     }
@@ -72,8 +93,32 @@ export struct InstallProgressOverlay {
     if (this.resultState === 'error') {
       return '失败';
     }
+    if (this.isTransferOnlyFlow()) {
+      if (this.isPcPushTransfer()) {
+        return (this.stageText || '').includes('校验') ? '校验中' : '接收中';
+      }
+      return '下载中';
+    }
     const step = this.parseStepIndex();
-    return this.isStoreDownload ? '下载中' : `${step} / 4`;
+    return `${step} / 4`;
+  }
+
+  private transferProgressText(): string {
+    const parts: Array<string> = [];
+    if (this.downloadPercent >= 0) {
+      parts.push(`${this.downloadPercent}%`);
+    }
+    if (this.downloadSpeedText.length > 0) {
+      parts.push(this.downloadSpeedText);
+    }
+    if (this.downloadSizeText.length > 0) {
+      parts.push(this.downloadSizeText);
+    }
+    if (parts.length === 0) {
+      return '';
+    }
+    const prefix = this.isPcPushTransfer() ? '传输进度' : '下载进度';
+    return `${prefix}：${parts.join(' · ')}`;
   }
 
   @Builder
@@ -205,9 +250,20 @@ export struct InstallProgressOverlay {
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
+
+          if (this.isStoreDownload && this.transferProgressText().length > 0) {
+            Text(this.transferProgressText())
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand'))
+              .textAlign(TextAlign.Center)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
         }
 
-        if (this.resultState !== 'error') {
+        if (this.resultState !== 'error' && !this.isTransferOnlyFlow()) {
           Progress({ value: this.progressPercent(), total: 100, type: ProgressType.Linear })
             .width('100%')
             .color(this.resultState === 'success' ? $r('app.color.success') : $r('app.color.brand'))
@@ -230,9 +286,10 @@ export struct InstallProgressOverlay {
         if (this.resultState === 'success') {
           Row({ space: 10 }) {
             if (this.resultBundle.length > 0 && this.resultBundle !== 'dev.arkdock.app') {
-              Button('打开应用', { type: ButtonType.Capsule })
+              Button('打开应用', { type: ButtonType.Normal })
                 .layoutWeight(1)
                 .height(42)
+                .borderRadius(10)
                 .fontSize(13.5)
                 .fontWeight(FontWeight.Bold)
                 .backgroundColor($r('app.color.brand'))
@@ -243,9 +300,10 @@ export struct InstallProgressOverlay {
                   this.onLaunchInstalled(bn);
                 })
             }
-            Button('完成', { type: ButtonType.Capsule })
+            Button('完成', { type: ButtonType.Normal })
               .layoutWeight(1)
               .height(42)
+              .borderRadius(10)
               .fontSize(13.5)
               .fontWeight(FontWeight.Bold)
               .backgroundColor(this.resultBundle.length > 0 && this.resultBundle !== 'dev.arkdock.app'
@@ -257,9 +315,10 @@ export struct InstallProgressOverlay {
               .onClick(() => { this.onConfirmClose(); })
           }.width('100%').margin({ top: 2 })
         } else if (this.resultState === 'error') {
-          Button('我知道了', { type: ButtonType.Capsule })
+          Button('我知道了', { type: ButtonType.Normal })
             .width('100%')
             .height(42)
+            .borderRadius(10)
             .fontSize(13.5)
             .fontWeight(FontWeight.Bold)
             .backgroundColor($r('app.color.bg_surface'))

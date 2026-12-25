@@ -4,8 +4,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CoreBridge, HapMetaResult } from '../native/CoreBridge';
 import { ArkDockDb } from '../storage/ArkDockDb';
 import { githubProject, isVersion } from '../store/StoreRelease';
-import { compareVersions, isNewerVersion } from '../utils/VersionUtil';
-import { SourceUpdater } from '../store/SourceUpdater';
+import { isUpdateManifestUrl } from '../store/UpdateManifest';
+import { isNewerVersion, isPrereleaseVersion } from '../utils/VersionUtil';
+import { HapDownloadProgress, SourceUpdater } from '../store/SourceUpdater';
 import { HdcClient } from '../hdc/HdcClient';
 import { DevEcoOAuthService, extractUdidFromBmOutput } from '../provision/DevEcoOAuthService';
 import { ManagedApp, StoreApp } from '../model/UiModels';
@@ -414,13 +415,14 @@ export async function prepareStoreHapForInstall(
   app: StoreApp,
   filesDir: string,
   onStage: (text: string) => void,
-  useInstallCache: boolean = true
+  useInstallCache: boolean = true,
+  onProgress?: (progress: HapDownloadProgress) => void
 ): Promise<StoreDownloadOutcome> {
   let url = storeDownloadUrl(app);
   let expectedVersion = app.version;
-  if (githubProject(url)) {
+  if (githubProject(url) || isUpdateManifestUrl(url)) {
     onStage(`正在解析 ${app.name} 最新 Release…`);
-    const resolved = await SourceUpdater.resolveGitHubHapUrl(url);
+    const resolved = await SourceUpdater.resolveGitHubHapUrl(url, isPrereleaseVersion(app.version || ''));
     if (!resolved.ok) {
       return {
         ok: false,
@@ -451,7 +453,7 @@ export async function prepareStoreHapForInstall(
         // 缓存包的包名、版本必须与本次目标一致；用户确认的更新总是重新下载校验
         if (cachedMeta.ok && cachedMeta.bundleName === app.bundleName &&
           isVersion(expectedVersion, false) && isVersion(cachedMeta.versionName, false) &&
-          compareVersions(expectedVersion, cachedMeta.versionName) === 0) {
+          CoreBridge.matchesExpectedHapVersion(cachedMeta.versionName, expectedVersion)) {
           needDownload = false;
         }
       }
@@ -462,7 +464,7 @@ export async function prepareStoreHapForInstall(
   let downloadedBytes = 0;
   if (needDownload) {
     onStage(`正在下载 ${app.name}…`);
-    const dl = await SourceUpdater.downloadHap(url, destPath);
+    const dl = await SourceUpdater.downloadHap(url, destPath, onProgress);
     if (!dl.ok) {
       return { ok: false, localPath: '', downloadedBytes: 0, bundleName: '',
         error: `下载失败: ${dl.error}` };
@@ -479,11 +481,11 @@ export async function prepareStoreHapForInstall(
       error: `安装包解析失败: ${meta.error}`
     };
   }
-  if (app.hasUpdate && (meta.bundleName !== app.bundleName || !app.checkedVersion || !isVersion(meta.versionName, true) ||
+  if (app.hasUpdate && (meta.bundleName !== app.bundleName || !app.checkedVersion || !isVersion(meta.versionName, false) ||
     !isNewerVersion(meta.versionName, app.installedVersion || '') ||
-    compareVersions(meta.versionName, app.checkedVersion) !== 0)) {
+    !CoreBridge.matchesExpectedHapVersion(meta.versionName, app.checkedVersion))) {
     return { ok: false, localPath: '', downloadedBytes, bundleName: '',
-      error: '下载包的包名或版本与检查结果不符，已停止更新。请重新检查更新。' };
+      error: `下载包的包名或版本与检查结果不符（包内 ${meta.bundleName} v${meta.versionName}，预期 ${app.bundleName} v${app.checkedVersion}），已停止更新。` };
   }
   return {
     ok: true,

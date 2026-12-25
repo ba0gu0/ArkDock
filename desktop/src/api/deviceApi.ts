@@ -8,6 +8,7 @@ import type {
   KnownDeviceRecord,
   LanPinPairConfirmResult,
   LanPinPairInitResult,
+  LanQrBeaconEvent,
   LanSyncStatus,
   MobileHapSyncResult,
   QrPairTokenInfo,
@@ -221,6 +222,23 @@ export async function onBootstrapProgress(
     });
   } catch (err) {
     console.warn("订阅 bootstrap-progress 事件失败:", err);
+    return () => {};
+  }
+}
+
+export async function onLanQrBeacon(
+  handler: (ev: LanQrBeaconEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    return await listen<LanQrBeaconEvent>("lan-qr-beacon", (event) => {
+      if (event.payload) handler(event.payload);
+    });
+  } catch (err) {
+    console.warn("订阅 lan-qr-beacon 事件失败:", err);
     return () => {};
   }
 }

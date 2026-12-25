@@ -162,6 +162,7 @@ pub fn handle_heartbeat_request(
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let app_version_code = val.get("appVersionCode").and_then(|v| v.as_u64()).filter(|&c| c > 0);
     let channel = val
         .get("channel")
         .and_then(|v| v.as_str())
@@ -218,6 +219,7 @@ pub fn handle_heartbeat_request(
                 paired,
                 has_lan_pair_key: pc_has_key,
                 app_version,
+                app_version_code,
                 channel: Some(channel),
                 last_seen_at: now_unix_secs(),
             },
@@ -234,6 +236,12 @@ pub fn handle_heartbeat_request(
         pending.is_some(),
     );
 
+    let pending_hap = if pc_has_key && mobile_has_key {
+        crate::hap_transfer::peek_pending_hap_for_device(&udid)
+    } else {
+        None
+    };
+
     serde_json::json!({
         "ok": true,
         "pcIp": lan_ip,
@@ -243,7 +251,8 @@ pub fn handle_heartbeat_request(
         "hasLanPairKey": pc_has_key,
         "syncNeeded": sync_needed,
         "pendingTaskId": pending.as_ref().map(|t| t.task_id.clone()),
-        "requireConfirm": pending.as_ref().map(|t| t.require_confirm).unwrap_or(false)
+        "requireConfirm": pending.as_ref().map(|t| t.require_confirm).unwrap_or(false),
+        "pendingHap": pending_hap
     })
     .to_string()
 }
@@ -256,6 +265,48 @@ fn run_core_cli(args: &[&str]) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+pub struct QrReconnectVerdict {
+    pub already_paired: bool,
+    pub pc_proof_hex: Option<String>,
+}
+
+pub fn verify_qr_reconnect_with_key(
+    pair_key: &str, udid: &str, qr_token: &str, pair_proof_hex: &str,
+) -> Option<String> {
+    if pair_key.len() != 64 || pair_proof_hex.len() != 64 || udid.is_empty() || qr_token.is_empty() {
+        return None;
+    }
+    let msg = format!("ARKDOCK_QR_RECONNECT:{udid}:{qr_token}");
+    let expected = run_core_cli(&["lan-hmac", pair_key, &msg]).ok()?.trim().to_string();
+    if !expected.eq_ignore_ascii_case(pair_proof_hex) {
+        return None;
+    }
+    let pc_msg = format!("ARKDOCK_QR_PC_OK:{udid}:{qr_token}");
+    run_core_cli(&["lan-hmac", pair_key, &pc_msg]).ok().map(|s| s.trim().to_string()).filter(|s| s.len() == 64)
+}
+
+pub fn verify_qr_reconnect_proof(
+    udid: &str, model: &str, qr_token: &str, mobile_has_key: bool, pair_proof_hex: &str,
+) -> QrReconnectVerdict {
+    let (clean_udid, clean_proof) = (udid.trim(), pair_proof_hex.trim());
+    if !mobile_has_key || clean_proof.len() != 64 || qr_token.trim().is_empty() || clean_udid.is_empty() {
+        return QrReconnectVerdict { already_paired: false, pc_proof_hex: None };
+    }
+    if let Some(direct_key) = lan_pair::get_device_lan_pair_key(clean_udid) {
+        if let Some(pc_proof) = verify_qr_reconnect_with_key(&direct_key, clean_udid, qr_token, clean_proof) {
+            let _ = lan_pair::set_device_lan_pair_key(clean_udid, model, &direct_key);
+            return QrReconnectVerdict { already_paired: true, pc_proof_hex: Some(pc_proof) };
+        }
+    }
+    for (_, candidate_key) in lan_pair::list_all_device_lan_pair_keys() {
+        if let Some(pc_proof) = verify_qr_reconnect_with_key(&candidate_key, clean_udid, qr_token, clean_proof) {
+            let _ = lan_pair::set_device_lan_pair_key(clean_udid, model, &candidate_key);
+            return QrReconnectVerdict { already_paired: true, pc_proof_hex: Some(pc_proof) };
+        }
+    }
+    QrReconnectVerdict { already_paired: false, pc_proof_hex: None }
 }
 
 pub fn handle_sync_pull_request(body: &str, lan_ip: &str, lan_port: u16) -> (u16, String) {
@@ -407,5 +458,18 @@ mod tests {
         let taken = take_pending_sync(udid, Some("lan_task_99")).expect("should take exact task");
         assert_eq!(taken.task_id, "lan_task_99");
         assert!(peek_pending_sync(udid).is_none());
+    }
+
+    #[test]
+    fn qr_reconnect_hmac_verifies_paired_key_and_rejects_mismatch() {
+        if storage::resolve_core_cli().is_none() { return; }
+        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let wrong = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let (udid, token) = ("TEST_DEVICE_UDID_RECONNECT", "abcdef0123456789abcdef0123456789");
+        let phone_proof = run_core_cli(&["lan-hmac", key, &format!("ARKDOCK_QR_RECONNECT:{udid}:{token}")]).unwrap().trim().to_string();
+        let expected_pc = run_core_cli(&["lan-hmac", key, &format!("ARKDOCK_QR_PC_OK:{udid}:{token}")]).unwrap().trim().to_string();
+        assert_eq!(verify_qr_reconnect_with_key(key, udid, token, &phone_proof).as_deref(), Some(expected_pc.as_str()));
+        assert!(verify_qr_reconnect_with_key(wrong, udid, token, &phone_proof).is_none());
+        assert!(verify_qr_reconnect_with_key(key, udid, "other_token", &phone_proof).is_none());
     }
 }

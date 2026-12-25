@@ -7,6 +7,8 @@ export struct OnboardingOverlay {
   @Prop hdcdDiscoverStage: string = '';
   @State step: number = 0;
   @State devModeReady: boolean = false;
+  @StorageProp('statusBarTop') statusBarTop: number = 0;
+  @StorageProp('sheetBottomInset') sheetBottomInset: number = 0;
 
   onOpenSystemAbout: () => void = () => {};
   onOpenDevOptions: () => void = () => {};
@@ -60,9 +62,10 @@ export struct OnboardingOverlay {
       }
       Blank()
 
-      Button($r('app.string.welcome_start'), { type: ButtonType.Capsule })
+      Button($r('app.string.welcome_start'), { type: ButtonType.Normal })
         .width('100%')
         .height(46)
+        .borderRadius(10)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .backgroundColor($r('app.color.primary_fill'))
@@ -130,27 +133,30 @@ export struct OnboardingOverlay {
 
       Column({ space: 10 }) {
         if (!this.isDevReady()) {
-          Button('前往系统信息（关于本机）', { type: ButtonType.Capsule })
+          Button('前往系统信息（关于本机）', { type: ButtonType.Normal })
             .width('100%')
             .height(44)
+            .borderRadius(10)
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
             .backgroundColor($r('app.color.primary_fill'))
             .fontColor('#FFFFFF')
             .onClick(() => { this.onOpenSystemAbout(); })
 
-          Button('我已开启开发者模式，切换直达', { type: ButtonType.Capsule })
+          Button('我已开启开发者模式，切换直达', { type: ButtonType.Normal })
             .width('100%')
             .height(42)
+            .borderRadius(10)
             .fontSize(13.5)
             .fontWeight(FontWeight.Medium)
             .backgroundColor($r('app.color.bg_surface'))
             .fontColor($r('app.color.text_primary'))
             .onClick(() => { this.devModeReady = true; })
         } else {
-          Button('直达开发者选项 / 无线调试', { type: ButtonType.Capsule })
+          Button('直达开发者选项 / 无线调试', { type: ButtonType.Normal })
             .width('100%')
             .height(44)
+            .borderRadius(10)
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
             .backgroundColor($r('app.color.primary_fill'))
@@ -183,9 +189,10 @@ export struct OnboardingOverlay {
             .backgroundColor($r('app.color.bg_card'))
           }
 
-          Button(this.busyDiscoverHdcd ? '正在自动探测本机端口…' : '立即自动探测本机端口', { type: ButtonType.Capsule })
+          Button(this.busyDiscoverHdcd ? '正在自动探测本机端口…' : '立即自动探测本机端口', { type: ButtonType.Normal })
             .width('100%')
             .height(42)
+            .borderRadius(10)
             .fontSize(13.5)
             .fontWeight(FontWeight.Medium)
             .enabled(!this.busyDiscoverHdcd)
@@ -194,9 +201,10 @@ export struct OnboardingOverlay {
             .onClick(() => { this.onAutoDiscoverHdcd(); })
         }
 
-        Button('下一步：同步凭据', { type: ButtonType.Capsule })
+        Button('下一步：同步凭据', { type: ButtonType.Normal })
           .width('100%')
           .height(42)
+          .borderRadius(10)
           .fontSize(13.5)
           .fontWeight(FontWeight.Medium)
           .backgroundColor($r('app.color.brand_soft'))
@@ -269,9 +277,10 @@ export struct OnboardingOverlay {
         })
       }.width('100%')
 
-      Button('进入方舟坞', { type: ButtonType.Capsule })
+      Button('进入方舟坞', { type: ButtonType.Normal })
         .width('100%')
         .height(46)
+        .borderRadius(10)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .backgroundColor($r('app.color.primary_fill'))
@@ -290,8 +299,9 @@ export struct OnboardingOverlay {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_muted'))
         Blank()
-        Button($r('app.string.welcome_skip'), { type: ButtonType.Capsule })
+        Button($r('app.string.welcome_skip'), { type: ButtonType.Normal })
           .height(44)
+          .borderRadius(10)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_secondary'))
@@ -318,7 +328,7 @@ export struct OnboardingOverlay {
     .width('100%')
     .constraintSize({ maxWidth: 480 })
     .height('100%')
-    .padding({ left: 20, right: 20, top: 12, bottom: 28 })
+    .padding({ left: 20, right: 20, top: this.statusBarTop + 12, bottom: Math.max(24, this.sheetBottomInset + 12) })
     .alignSelf(ItemAlign.Center)
     .backgroundColor($r('app.color.bg_page'))
   }

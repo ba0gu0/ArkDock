@@ -1,7 +1,23 @@
 use crate::commands::hap::inspect_hap_bundle_and_version;
-use crate::commands::install::emit_install_progress;
+use crate::commands::install::{emit_install_progress, emit_install_transfer_progress};
 use crate::{storage, updater};
 use std::path::{Path, PathBuf};
+
+fn cache_matches_expected_version(path: &Path, expected_version: &str) -> bool {
+    let want = expected_version.trim().trim_start_matches(['v', 'V']);
+    if want.is_empty() || want.eq_ignore_ascii_case("latest") {
+        return false;
+    }
+    match inspect_hap_bundle_and_version(path) {
+        Some((_, cached_ver)) => {
+            let got = cached_ver.trim().trim_start_matches(['v', 'V']);
+            !got.is_empty()
+                && (got.eq_ignore_ascii_case(want)
+                    || updater::version::matches_expected_hap_version(got, want))
+        }
+        None => false,
+    }
+}
 
 pub struct PreparedHap {
     pub hap_path: PathBuf,
@@ -103,15 +119,33 @@ pub fn stage1_prepare_hap(
             .unwrap_or_else(|| format!("{safe_file}.hap"));
         let canonical_cached_hap = cache_dir.join(&canonical_name);
 
+        let download_with_text_progress = |detail_prefix: &str| -> Result<u64, String> {
+            emit_install_progress(
+                app, display_name, &resolved_bundle, 1, "下载并保存到本地",
+                detail_prefix, 16, "running", target_udid_hint, "",
+            );
+            let app_cb = app.clone();
+            let dn_cb = display_name.to_string();
+            let bn_cb = resolved_bundle.clone();
+            let udid_cb = target_udid_hint.to_string();
+            let detail_cb = detail_prefix.to_string();
+            updater::download_hap_to_cache_with_progress(url, &canonical_cached_hap, move |p| {
+                emit_install_transfer_progress(
+                    &app_cb, &dn_cb, &bn_cb, 1, "下载并保存到本地", &detail_cb, 16, &udid_cb, "",
+                    p.percent,
+                    if p.speed_label.is_empty() { None } else { Some(p.speed_label) },
+                    if p.size_label.is_empty() { None } else { Some(p.size_label) },
+                );
+            })
+        };
+
         let (bytes, cache_hit) = if allow_cache {
-            if let Some(sz) = updater::is_valid_cached_package(&canonical_cached_hap) {
+            if let Some(sz) = updater::is_valid_cached_package(&canonical_cached_hap)
+                .filter(|_| cache_matches_expected_version(&canonical_cached_hap, &resolved_version))
+            {
                 (sz, true)
             } else {
-                emit_install_progress(
-                    app, display_name, &resolved_bundle, 1, "下载并保存到本地",
-                    &format!("正在从远端下载 {}…", canonical_name), 16, "running", target_udid_hint, "",
-                );
-                match updater::download_hap_to_cache(url, &canonical_cached_hap) {
+                match download_with_text_progress(&format!("正在从远端下载最新版 {}…", canonical_name)) {
                     Ok(sz) => (sz, false),
                     Err(e) => {
                         emit_install_progress(
@@ -122,11 +156,7 @@ pub fn stage1_prepare_hap(
                 }
             }
         } else {
-            emit_install_progress(
-                app, display_name, &resolved_bundle, 1, "下载并保存到本地",
-                &format!("已关闭缓存复用，正在重新下载 {}…", canonical_name), 16, "running", target_udid_hint, "",
-            );
-            match updater::download_hap_to_cache(url, &canonical_cached_hap) {
+            match download_with_text_progress(&format!("已关闭缓存复用，正在重新下载 {}…", canonical_name)) {
                 Ok(sz) => (sz, false),
                 Err(e) => {
                     emit_install_progress(

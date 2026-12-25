@@ -78,17 +78,22 @@ pub fn verify_p12_unlock(bundle: &DecryptedSigningBundle) -> P12VerifyResult {
     }
 
     let pass_arg = format!("pass:{}", bundle.store_password);
-    let output = Command::new("openssl")
-        .args([
-            "pkcs12",
-            "-in",
-            &bundle.store_file.to_string_lossy(),
-            "-passin",
-            &pass_arg,
-            "-nokeys",
-            "-clcerts",
-        ])
-        .output();
+    let mut cmd = Command::new("openssl");
+    cmd.args([
+        "pkcs12",
+        "-in",
+        &bundle.store_file.to_string_lossy(),
+        "-passin",
+        &pass_arg,
+        "-nokeys",
+        "-clcerts",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output();
 
     match output {
         Ok(out) if out.status.success() => {

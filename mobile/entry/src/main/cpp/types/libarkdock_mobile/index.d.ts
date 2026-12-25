@@ -41,3 +41,7 @@ export const probeLoopbackHdc: (port: number) => boolean;
 export const suggestCoexistBundleName: (origBundleName: string) => string;
 export const inspectHap: (hapPath: string) => HapMetaResult;
 export const rewriteHapBundle: (inputHapPath: string, outputHapPath: string, newBundleName: string) => HapRewriteResult;
+export const compareVersions: (a: string, b: string) => number;
+export const isPrereleaseVersion: (ver: string) => boolean;
+export const matchesExpectedHapVersion: (hapVer: string, expectedVer: string) => boolean;
+export const evaluateReleaseJson: (requestJson: string) => string;

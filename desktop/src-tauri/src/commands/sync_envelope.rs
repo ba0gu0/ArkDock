@@ -110,6 +110,9 @@ pub fn build_sync_repos_and_apps(
                 "sizeLabel": size_label,
                 "category": if a.category.trim().is_empty() { "未分类".to_string() } else { a.category },
                 "description": a.summary,
+                "iconUrl": a.icon_url.unwrap_or_default(),
+                "highlights": a.highlights,
+                "screenshots": a.screenshots,
                 "downloadUrl": dl,
                 "sourceType": if a.source_kind.is_empty() { "arkdock".to_string() } else { a.source_kind }
             })

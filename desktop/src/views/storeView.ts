@@ -1,55 +1,172 @@
-import { canUpdate, storeCheckSummary, storeStatusPill } from "../services/storeStatus";
-import { listManagedApps, listRepos, refreshStoreSources } from "../api";
+import {
+  listManagedApps,
+  listRepos,
+  refreshStoreSources,
+  type SourceAppItem,
+} from "../api";
 import { resolveLocale, t } from "../i18n";
+import { observeDeferredIcons } from "../services/iconLoader";
 import { triggerInstallCheck } from "../services/installFlow";
-import { requestRender, state } from "../state";
+import { extractGithubRepoRef, formatStarsCount } from "../services/readmeRenderer";
+import { canUpdate, storeCheckSummary, storeStatusPill } from "../services/storeStatus";
+import { requestOverlayRender, requestRender, state } from "../state";
 import { uiIconSvg } from "../ui/icons";
 import { renderCustomSelect, setTaskStatus, showToast } from "../ui/widgets";
 import {
-  appIconGradient,
   compatLabel,
   compatTooltip,
   escapeHtml,
   formatMb,
   isAppDownloadable,
+  renderAppIconHtml,
 } from "../utils/format";
+import {
+  bindStoreDrawerEvents,
+  openReadmeModalForApp,
+  renderStoreDrawerHtml,
+} from "./storeDrawerView";
 
-function getDetectedCategories(): Array<{ name: string; count: number }> {
-  const counts = new Map<string, number>();
+export { bindStoreDrawerEvents, renderStoreDrawerHtml };
+
+const INITIAL_STORE_BATCH = 18;
+const APPEND_STORE_BATCH = 18;
+const SEARCH_DEBOUNCE_MS = 120;
+
+let activeFilteredApps: SourceAppItem[] = [];
+let renderedCardCount = 0;
+let sentinelObserver: IntersectionObserver | null = null;
+let searchDebounceTimer: number | null = null;
+
+function matchesBaseStoreFilters(a: SourceAppItem, ignoreCategory: boolean): boolean {
+  const appCat = (a.category || "未分类").trim() || "未分类";
+  const matchCompat = state.compatFilter === "all" || a.signCompatibility === state.compatFilter;
+  const matchCategory = ignoreCategory || state.storeCategoryFilter === "all" || appCat === state.storeCategoryFilter;
+  const matchQuick =
+    state.storeQuickFilter === "all" ||
+    (state.storeQuickFilter === "ready" && isAppDownloadable(a)) ||
+    (state.storeQuickFilter === "installed" && Boolean(a.installedOnDevice)) ||
+    (state.storeQuickFilter === "updatable" && canUpdate(a));
+  const matchRepo =
+    state.storeRepoFilter === "all" ||
+    (a.repoUrl || a.repoName || "") === state.storeRepoFilter;
+  const kw = state.searchKw.trim().toLowerCase();
+  const matchKw =
+    !kw ||
+    a.name.toLowerCase().includes(kw) ||
+    a.originalBundleName.toLowerCase().includes(kw) ||
+    a.summary.toLowerCase().includes(kw) ||
+    appCat.toLowerCase().includes(kw) ||
+    (a.sourceRepo || "").toLowerCase().includes(kw) ||
+    (a.license || "").toLowerCase().includes(kw) ||
+    (a.sourceKind || "").toLowerCase().includes(kw) ||
+    (a.repoName || "").toLowerCase().includes(kw);
+  return matchCompat && matchCategory && matchQuick && matchRepo && matchKw;
+}
+
+function getDetectedCategories(): Array<{ name: string; count: number; total: number }> {
+  const totals = new Map<string, number>();
+  const matched = new Map<string, number>();
   for (const app of state.apps) {
     const cat = (app.category || "未分类").trim() || "未分类";
-    counts.set(cat, (counts.get(cat) || 0) + 1);
+    totals.set(cat, (totals.get(cat) || 0) + 1);
+    if (matchesBaseStoreFilters(app, true)) {
+      matched.set(cat, (matched.get(cat) || 0) + 1);
+    }
   }
-  return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+  return Array.from(totals.entries()).map(([name, total]) => ({
+    name,
+    count: matched.get(name) || 0,
+    total,
+  }));
+}
+
+export function getStoreGridFingerprint(loc: "zh" | "en"): string {
+  const filtered = state.apps.filter((a) => matchesBaseStoreFilters(a, false));
+  const parts = filtered.map(
+    (a) =>
+      `${a.id}|${a.latestVersion || a.versionName}|${a.installedOnDevice ? 1 : 0}|${a.installedVersion || ""}|${a.hasUpdate ? 1 : 0}|${a.checkStatus || ""}|${a.checkError || ""}|${a.iconUrl || ""}`
+  );
+  return `${loc}#${filtered.length}#${parts.join(";")}`;
+}
+
+function renderSingleAppCardHtml(a: SourceAppItem, loc: "zh" | "en"): string {
+  const downloadable = isAppDownloadable(a);
+  const displayVer = a.latestVersion
+    ? a.latestVersion.startsWith("v") || a.latestVersion.startsWith("V")
+      ? a.latestVersion
+      : `v${a.latestVersion}`
+    : `v${a.versionName}`;
+  const starLabel = formatStarsCount(a.stars);
+  const ghRef = extractGithubRepoRef(a.sourceRepo, a.updateUrl);
+  const sourceBadge = downloadable ? a.sourceKind || "JSON 清单" : "示例模板（待配源）";
+  const badgeCls = !downloadable
+    ? "pill-muted"
+    : a.probeLevel === "L1"
+      ? "pill-blue"
+      : a.probeLevel === "L3"
+        ? "pill-amber"
+        : "pill-muted";
+  const statusPill = a.installedOnDevice || a.checkStatus === "error"
+    ? storeStatusPill(a, loc) : "";
+  const updating = canUpdate(a);
+  const actionLabel = t(loc, !downloadable ? "store.unconfigured"
+    : updating ? "store.update" : a.installedOnDevice ? "store.reinstall" : "store.install");
+  const actionBtnCls = !downloadable || (a.installedOnDevice && !updating)
+    ? "btn btn-secondary btn-sm"
+    : updating ? "btn btn-soft-amber btn-sm" : "btn btn-soft-brand btn-sm";
+  return `
+    <div class="app-card ${downloadable ? "" : "app-card-placeholder"}" data-open-drawer="${escapeHtml(a.id)}"
+      tabindex="0" aria-label="${escapeHtml(a.name)}" aria-haspopup="dialog">
+      <div class="app-head">
+        ${renderAppIconHtml(a)}
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <span class="panel-title" style="font-size:13px;line-height:1.25;">${escapeHtml(a.name)}</span>
+            <span class="state-muted" style="font-size:11.5px;">${escapeHtml(displayVer)}</span>
+            ${starLabel ? `<span class="star-badge" title="GitHub Stars">★ ${escapeHtml(starLabel)}</span>` : ""}
+            ${statusPill}
+          </div>
+          <div class="row-sub mono" style="font-size:11px;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(a.originalBundleName)}</div>
+        </div>
+      </div>
+      <div class="app-summary">${escapeHtml(a.summary)}</div>
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+        ${a.category ? `<span class="pill pill-muted">${escapeHtml(a.category)}</span>` : ""}
+        <span class="pill ${badgeCls}">${escapeHtml(sourceBadge)}</span>
+        ${a.hasNativeSo ? `<span class="pill pill-muted">.so</span>` : ""}
+      </div>
+      <div class="row-sub mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        ${a.resolvedAssetName ? `${escapeHtml(a.resolvedAssetName)} · ` : ""}${formatMb(a.sizeBytes)} · ${escapeHtml(a.license)}
+      </div>
+      ${a.checkError ? `<div class="row-sub" style="font-size:11px;color:var(--red);">${escapeHtml(a.checkError)}</div>` : ""}
+      <div class="app-foot">
+        <span class="${a.signCompatibility === "full" ? "state-ok" : a.signCompatibility === "trimmed" ? "state-warn" : "state-err"}" title="${escapeHtml(compatTooltip(a.signCompatibility))}">${compatLabel(a.signCompatibility)}</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          ${ghRef ? `<button class="btn btn-ghost btn-sm" data-open-readme="${escapeHtml(a.id)}" title="居中大图查看项目 README">README</button>` : ""}
+          ${downloadable
+            ? `<button class="${actionBtnCls}" data-install-pkg="${escapeHtml(a.originalBundleName)}">${actionLabel}</button>`
+            : `<button class="${actionBtnCls}" disabled title="该条目为示例模板，尚未配置真实 Release 下载地址">${actionLabel}</button>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSentinelHtml(remaining: number): string {
+  if (remaining <= 0) return "";
+  return `
+    <div class="store-load-sentinel" id="storeLoadSentinel">
+      <button type="button" class="btn btn-secondary btn-sm" id="btnLoadMoreStoreApps">加载更多应用（剩余 ${remaining} 个）</button>
+    </div>
+  `;
 }
 
 export function renderStoreGridHtml(): string {
   const loc = resolveLocale(state.localePref);
-  const filteredApps = state.apps.filter((a) => {
-    const appCat = (a.category || "未分类").trim() || "未分类";
-    const matchCompat = state.compatFilter === "all" || a.signCompatibility === state.compatFilter;
-    const matchCategory = state.storeCategoryFilter === "all" || appCat === state.storeCategoryFilter;
-    const matchQuick =
-      state.storeQuickFilter === "all" ||
-      (state.storeQuickFilter === "ready" && isAppDownloadable(a)) ||
-      (state.storeQuickFilter === "installed" && Boolean(a.installedOnDevice)) ||
-      (state.storeQuickFilter === "updatable" && canUpdate(a));
-    const matchRepo =
-      state.storeRepoFilter === "all" ||
-      (a.repoUrl || a.repoName || "") === state.storeRepoFilter;
-    const kw = state.searchKw.trim().toLowerCase();
-    const matchKw =
-      !kw ||
-      a.name.toLowerCase().includes(kw) ||
-      a.originalBundleName.toLowerCase().includes(kw) ||
-      a.summary.toLowerCase().includes(kw) ||
-      appCat.toLowerCase().includes(kw) ||
-      (a.sourceKind || "").toLowerCase().includes(kw) ||
-      (a.repoName || "").toLowerCase().includes(kw);
-    return matchCompat && matchCategory && matchQuick && matchRepo && matchKw;
-  });
+  activeFilteredApps = state.apps.filter((a) => matchesBaseStoreFilters(a, false));
 
-  if (filteredApps.length === 0) {
+  if (activeFilteredApps.length === 0) {
+    renderedCardCount = 0;
     const empty = state.apps.length === 0;
     return `
       <div class="empty-state-card">
@@ -60,69 +177,53 @@ export function renderStoreGridHtml(): string {
       </div>`;
   }
 
-  return filteredApps
-    .map((a) => {
-      const downloadable = isAppDownloadable(a);
-      const displayVer = a.latestVersion
-        ? a.latestVersion.startsWith("v") || a.latestVersion.startsWith("V")
-          ? a.latestVersion
-          : `v${a.latestVersion}`
-        : `v${a.versionName}`;
-      const sourceBadge = downloadable ? a.sourceKind || "JSON 清单" : "示例模板（待配源）";
-      const badgeCls = !downloadable
-        ? "pill-muted"
-        : a.probeLevel === "L1"
-          ? "pill-blue"
-          : a.probeLevel === "L3"
-            ? "pill-amber"
-            : "pill-muted";
-      const statusPill = a.installedOnDevice || a.checkStatus === "error"
-        ? storeStatusPill(a, loc) : "";
-      const updating = canUpdate(a);
-      const actionLabel = t(loc, !downloadable ? "store.unconfigured"
-        : updating ? "store.update" : a.installedOnDevice ? "store.reinstall" : "store.install");
-      const actionBtnCls = !downloadable || (a.installedOnDevice && !updating)
-        ? "btn btn-secondary btn-sm"
-        : updating ? "btn btn-soft-amber btn-sm" : "btn btn-soft-brand btn-sm";
-      return `
-        <div class="app-card ${downloadable ? "" : "app-card-placeholder"}" data-open-drawer="${escapeHtml(a.id)}"
-          tabindex="0" aria-label="${escapeHtml(a.name)}" aria-haspopup="dialog">
-          <div class="app-head">
-            <div class="app-monogram" style="background:${appIconGradient(a.id)}">${escapeHtml(a.name.slice(0, 2).toUpperCase())}</div>
-            <div style="min-width:0;flex:1;">
-              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                <span class="panel-title" style="font-size:13px;line-height:1.25;">${escapeHtml(a.name)}</span>
-                <span class="state-muted" style="font-size:11.5px;">${escapeHtml(displayVer)}</span>
-                ${statusPill}
-              </div>
-              <div class="row-sub mono" style="font-size:11px;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(a.originalBundleName)}</div>
-            </div>
-          </div>
-          <div class="app-summary">${escapeHtml(a.summary)}</div>
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-            ${a.category ? `<span class="pill pill-muted">${escapeHtml(a.category)}</span>` : ""}
-            <span class="pill ${badgeCls}">${escapeHtml(sourceBadge)}</span>
-            ${a.hasNativeSo ? `<span class="pill pill-muted">.so</span>` : ""}
-            ${a.repoName ? `<span class="row-sub" style="font-size:11px;">${escapeHtml(a.repoName)}</span>` : ""}
-          </div>
-          <div class="row-sub mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-            ${a.resolvedAssetName ? `${escapeHtml(a.resolvedAssetName)} · ` : ""}${formatMb(a.sizeBytes)} · ${escapeHtml(a.license)}
-          </div>
-          ${a.checkError ? `<div class="row-sub" style="font-size:11px;color:var(--red);">${escapeHtml(a.checkError)}</div>` : ""}
-          <div class="app-foot">
-            <span class="${a.signCompatibility === "full" ? "state-ok" : a.signCompatibility === "trimmed" ? "state-warn" : "state-err"}" title="${escapeHtml(compatTooltip(a.signCompatibility))}">${compatLabel(a.signCompatibility)}</span>
-            ${downloadable
-              ? `<button class="${actionBtnCls}" data-install-pkg="${escapeHtml(a.originalBundleName)}">${actionLabel}</button>`
-              : `<button class="${actionBtnCls}" disabled title="该条目为示例模板，尚未配置真实 Release 下载地址">${actionLabel}</button>`}
-          </div>
-        </div>
-      `;
-    })
-    .join("");
+  const initialSlice = activeFilteredApps.slice(0, INITIAL_STORE_BATCH);
+  renderedCardCount = initialSlice.length;
+  const remaining = activeFilteredApps.length - renderedCardCount;
+  return initialSlice.map((a) => renderSingleAppCardHtml(a, loc)).join("") + renderSentinelHtml(remaining);
 }
 
-export function renderStoreTab(loc: "zh" | "en"): string {
+function appendNextStoreBatch(): void {
+  const grid = document.getElementById("storeAppGrid");
+  if (!grid || renderedCardCount >= activeFilteredApps.length) return;
+  const loc = resolveLocale(state.localePref);
+  const nextSlice = activeFilteredApps.slice(renderedCardCount, renderedCardCount + APPEND_STORE_BATCH);
+  if (nextSlice.length === 0) return;
+
+  const sentinel = document.getElementById("storeLoadSentinel");
+  const batchHtml = nextSlice.map((a) => renderSingleAppCardHtml(a, loc)).join("");
+  if (sentinel) {
+    sentinel.insertAdjacentHTML("beforebegin", batchHtml);
+  } else {
+    grid.insertAdjacentHTML("beforeend", batchHtml);
+  }
+  renderedCardCount += nextSlice.length;
+  const remaining = activeFilteredApps.length - renderedCardCount;
+  if (sentinel) {
+    if (remaining <= 0) {
+      sentinel.remove();
+      sentinelObserver?.disconnect();
+      sentinelObserver = null;
+    } else {
+      const btn = sentinel.querySelector<HTMLButtonElement>("#btnLoadMoreStoreApps");
+      if (btn) btn.textContent = `加载更多应用（剩余 ${remaining} 个）`;
+    }
+  }
+  observeDeferredIcons(grid, document.querySelector(".ws-body"));
+}
+
+export function renderStoreTab(loc: "zh" | "en", preserveGridPlaceholder = false): string {
   const detectedCategories = getDetectedCategories();
+  const baseMatchedCount = state.apps.filter((a) => matchesBaseStoreFilters(a, true)).length;
+  const updatableApps = state.apps.filter((a) => canUpdate(a) && isAppDownloadable(a));
+  const hasPlaceholder = state.apps.some((a) => !isAppDownloadable(a));
+  const quickOptions: Array<{ id: "all" | "ready" | "installed" | "updatable"; label: string }> = [
+    { id: "all", label: `${loc === "en" ? "All" : "全部"} (${state.apps.length})` },
+    ...(hasPlaceholder ? [{ id: "ready" as const, label: `${loc === "en" ? "Installable" : "可直接安装"} (${state.apps.filter((a) => isAppDownloadable(a)).length})` }] : []),
+    { id: "installed", label: `${loc === "en" ? "Installed" : "已安装"} (${state.apps.filter((a) => a.installedOnDevice).length})` },
+    { id: "updatable", label: `${loc === "en" ? "Updatable" : "可更新"} (${state.apps.filter(canUpdate).length})` },
+  ];
+
   return `
     <section class="panel store-filters">
       <div class="store-toolbar">
@@ -137,20 +238,30 @@ export function renderStoreTab(loc: "zh" | "en"): string {
               <button class="seg-item ${state.compatFilter === c ? "active" : ""}" data-compat="${c}" title="${escapeHtml(compatTooltip(c))}">${compatLabel(c)}</button>
             `).join("")}
           </div>
-          <button class="btn btn-secondary btn-sm" id="btnRefreshStoreSources" ${state.busyCheckUpdates ? "disabled" : ""}>
-            ${state.busyCheckUpdates ? (loc === "en" ? "Checking…" : "检测版本中…") : (loc === "en" ? "Check Updates" : "检查更新")}
+          ${updatableApps.length > 0 ? `
+            <button class="btn btn-soft-amber btn-sm" id="btnUpdateAllStoreApps" ${state.busyInstall || state.busyCheckUpdates ? "disabled" : ""}>
+              ${loc === "en" ? `Update All (${updatableApps.length})` : `一键更新全部 (${updatableApps.length})`}
+            </button>
+          ` : ""}
+          <button class="btn btn-secondary btn-sm" id="btnRefreshStoreSources" ${state.busyCheckUpdates ? "disabled" : ""} title="${loc === "en" ? "Check updates for installed apps only (refresh catalogs in Sources)" : "仅检查手机已安装应用的最新版本（刷新软件源请点击右侧「软件源」）"}">
+            ${state.busyCheckUpdates ? (loc === "en" ? "Checking…" : "检测已装更新…") : (loc === "en" ? "Check Updates" : "检查更新")}
           </button>
           <button class="btn btn-secondary btn-sm" id="btnOpenRepoModal">${t(loc, "manageRepos")} (${state.repos.length})</button>
         </div>
       </div>
+
+      ${detectedCategories.length > 1 || state.storeCategoryFilter !== "all" ? `
+        <div class="store-cat-strip" id="storeCategoryBar">
+          <button class="filter-chip ${state.storeCategoryFilter === "all" ? "active" : ""}" data-store-cat="all">${loc === "en" ? "All Categories" : "全部分类"} (${baseMatchedCount})</button>
+          ${detectedCategories.map((c) => `
+            <button class="filter-chip ${state.storeCategoryFilter === c.name ? "active" : ""}" data-store-cat="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${c.count})</button>
+          `).join("")}
+        </div>
+      ` : ""}
+
       <div class="store-quick-bar">
         <div class="store-quick-chips">
-          ${([
-            { id: "all", label: `${loc === "en" ? "All" : "全部"} (${state.apps.length})` },
-            { id: "ready", label: `${loc === "en" ? "Installable" : "可直接安装"} (${state.apps.filter((a) => isAppDownloadable(a)).length})` },
-            { id: "installed", label: `${loc === "en" ? "Installed" : "已安装"} (${state.apps.filter((a) => a.installedOnDevice).length})` },
-            { id: "updatable", label: `${loc === "en" ? "Updatable" : "可更新"} (${state.apps.filter(canUpdate).length})` },
-          ] as const).map((q) => `
+          ${quickOptions.map((q) => `
             <button class="filter-chip ${state.storeQuickFilter === q.id ? "active" : ""}" data-store-quick="${q.id}">${q.label}</button>
           `).join("")}
         </div>
@@ -170,119 +281,105 @@ export function renderStoreTab(loc: "zh" | "en"): string {
           </div>
         ` : ""}
       </div>
-      ${detectedCategories.length > 1 || state.storeCategoryFilter !== "all" ? `
-        <div class="store-quick-bar" style="margin-top:-4px;">
-          <div class="store-quick-chips">
-            <button class="filter-chip ${state.storeCategoryFilter === "all" ? "active" : ""}" data-store-cat="all">${loc === "en" ? "All Categories" : "全部分类"} (${state.apps.length})</button>
-            ${detectedCategories.map((c) => `
-              <button class="filter-chip ${state.storeCategoryFilter === c.name ? "active" : ""}" data-store-cat="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${c.count})</button>
-            `).join("")}
-          </div>
-        </div>
-      ` : ""}
     </section>
     <div class="app-grid" id="storeAppGrid">
-      ${renderStoreGridHtml()}
-    </div>
-  `;
-}
-
-export function renderStoreDrawerHtml(): string {
-  const drawerApp = state.apps.find((a) => a.id === state.drawerAppId);
-  return `
-    <div class="drawer-backdrop ${drawerApp ? "open" : ""}" id="drawerBackdrop">
-      ${drawerApp ? `
-        <div class="drawer-panel">
-          <div class="drawer-header">
-            <div class="drawer-app-head">
-              <div class="app-monogram" style="background:${appIconGradient(drawerApp.id)}">${escapeHtml(drawerApp.name.slice(0, 2).toUpperCase())}</div>
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;">
-                  <h3 style="margin:0;font-size:17px;font-weight:700;color:var(--text-1);">${escapeHtml(drawerApp.name)}</h3>
-                  <span class="state-muted mono" style="font-size:12px;">${escapeHtml(drawerApp.latestVersion || `v${drawerApp.versionName}`)}</span>
-                </div>
-                <div class="row-sub mono" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(drawerApp.originalBundleName)} · ${escapeHtml(drawerApp.license)} · ${formatMb(drawerApp.sizeBytes)}</div>
-              </div>
-            </div>
-            <button class="drawer-close-btn" id="btnCloseDrawer" title="关闭" aria-label="关闭">×</button>
-          </div>
-
-          <div class="drawer-body">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              ${drawerApp.category ? `<span class="pill pill-muted">${escapeHtml(drawerApp.category)}</span>` : ""}
-              <span class="pill ${drawerApp.signCompatibility === "full" ? "pill-green" : drawerApp.signCompatibility === "trimmed" ? "pill-warn" : "pill-muted"}">${compatLabel(drawerApp.signCompatibility)}</span>
-              <span class="pill pill-blue">${escapeHtml(drawerApp.sourceKind || "JSON 清单")}</span>
-              ${drawerApp.repoName ? `<span class="pill pill-muted">${escapeHtml(drawerApp.repoName)}</span>` : ""}
-              ${storeStatusPill(drawerApp, resolveLocale(state.localePref))}
-            </div>
-
-            <p style="margin:0;font-size:var(--fs-body);color:var(--text-2);line-height:1.55;">${escapeHtml(drawerApp.summary)}</p>
-
-            ${drawerApp.updateUrl ? `
-              <div class="choice-card">
-                <div style="font-size:var(--fs-meta);font-weight:600;color:var(--text-1)">上游软件地址与识别结果</div>
-                <div class="row-sub mono" style="word-break:break-all;">${escapeHtml(drawerApp.updateUrl)}</div>
-                ${drawerApp.resolvedAssetName ? `<div class="row-sub mono" style="color:var(--green-dot);">已匹配附件：${escapeHtml(drawerApp.resolvedAssetName)}</div>` : ""}
-              </div>
-            ` : ""}
-
-            <div class="choice-card safe">
-              <div style="font-size:var(--fs-meta);font-weight:600;color:var(--brand)">ACL 兼容性说明</div>
-              <div class="row-sub">${escapeHtml(drawerApp.aclNote)}</div>
-            </div>
-
-            ${drawerApp.sha256 ? `<div class="row-sub mono" style="word-break:break-all;font-size:11.5px;">SHA-256: ${escapeHtml(drawerApp.sha256)}</div>` : ""}
-            ${drawerApp.changelog ? `<pre style="font-family:var(--font-mono);font-size:12px;background:var(--bg-surface-subtle);padding:10px 12px;border-radius:10px;white-space:pre-wrap;margin:0;color:var(--text-2);line-height:1.5;">${escapeHtml(drawerApp.changelog)}</pre>` : ""}
-          </div>
-
-          <div class="drawer-footer">
-            ${isAppDownloadable(drawerApp)
-              ? `<button class="btn btn-primary" style="width:100%;" data-install-pkg="${escapeHtml(drawerApp.originalBundleName)}">${drawerApp.installedOnDevice ? (canUpdate(drawerApp) ? "更新并推装到手机" : "重新签名并安装") : "重签并推装到手机"}</button>`
-              : `<button class="btn btn-secondary" style="width:100%;" disabled>示例模板 · 暂未配置下载地址</button>`}
-          </div>
-        </div>
-      ` : ""}
+      ${preserveGridPlaceholder ? "" : renderStoreGridHtml()}
     </div>
   `;
 }
 
 export function bindStoreGridEvents(): void {
-  document.querySelectorAll<HTMLElement>("[data-open-drawer]").forEach((card) => {
-    card.onkeydown = (event) => {
-      if (event.target !== card || !["Enter", " "].includes(event.key)) return;
-      event.preventDefault();
-      card.click();
-    };
-    card.onclick = () => {
-      state.drawerAppId = card.dataset.openDrawer || null;
-      requestRender();
-    };
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-install-pkg]").forEach((btn) => {
-    btn.onclick = async (e) => {
-      e.stopPropagation();
-      await triggerInstallCheck(btn.dataset.installPkg || "");
-    };
-  });
-  document.getElementById("btnResetStoreFilter")?.addEventListener("click", () => {
-    if (!state.apps.length) {
-      document.getElementById("btnOpenRepoModal")?.click();
+  const grid = document.getElementById("storeAppGrid");
+  if (!grid) return;
+
+  // Single delegated click & keyboard listener on the grid container (O(1) regardless of app count)
+  grid.onclick = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest("#btnLoadMoreStoreApps")) {
+      appendNextStoreBatch();
       return;
     }
-    state.searchKw = "";
-    state.compatFilter = "all";
-    state.storeCategoryFilter = "all";
-    state.storeQuickFilter = "all";
-    state.storeRepoFilter = "all";
-    requestRender();
-  });
+    if (target.closest("#btnResetStoreFilter")) {
+      if (!state.apps.length) {
+        document.getElementById("btnOpenRepoModal")?.click();
+        return;
+      }
+      state.searchKw = "";
+      state.compatFilter = "all";
+      state.storeCategoryFilter = "all";
+      state.storeQuickFilter = "all";
+      state.storeRepoFilter = "all";
+      requestRender();
+      return;
+    }
+    const installBtn = target.closest<HTMLButtonElement>("[data-install-pkg]");
+    if (installBtn && !installBtn.disabled) {
+      e.stopPropagation();
+      void triggerInstallCheck(installBtn.dataset.installPkg || "");
+      return;
+    }
+    const readmeBtn = target.closest<HTMLButtonElement>("[data-open-readme]");
+    if (readmeBtn) {
+      e.stopPropagation();
+      const appId = readmeBtn.dataset.openReadme || "";
+      if (appId) openReadmeModalForApp(appId);
+      return;
+    }
+    const card = target.closest<HTMLElement>("[data-open-drawer]");
+    if (card) {
+      state.drawerAppId = card.dataset.openDrawer || null;
+      requestOverlayRender();
+    }
+  };
+
+  grid.onkeydown = (e: KeyboardEvent) => {
+    if (!["Enter", " "].includes(e.key)) return;
+    const card = e.target as HTMLElement | null;
+    if (!card?.dataset?.openDrawer) return;
+    e.preventDefault();
+    state.drawerAppId = card.dataset.openDrawer;
+    requestOverlayRender();
+  };
+
+  // Lazy-append remaining batches only as the user scrolls near the bottom
+  sentinelObserver?.disconnect();
+  sentinelObserver = null;
+  const sentinel = document.getElementById("storeLoadSentinel");
+  const scrollRoot = document.querySelector(".ws-body");
+  if (sentinel && typeof IntersectionObserver !== "undefined") {
+    sentinelObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          appendNextStoreBatch();
+        }
+      },
+      { root: scrollRoot, rootMargin: "320px 0px" }
+    );
+    sentinelObserver.observe(sentinel);
+  }
+
+  observeDeferredIcons(grid, scrollRoot);
 }
 
 export function bindStoreEvents(): void {
   document.getElementById("btnOpenRepoModal")?.addEventListener("click", () => {
     state.repoError = "";
     state.activeModal = "repo";
-    requestRender();
+    requestOverlayRender();
+  });
+
+  document.getElementById("btnUpdateAllStoreApps")?.addEventListener("click", async () => {
+    if (state.busyInstall || state.busyCheckUpdates) return;
+    const queue = state.apps.filter((a) => canUpdate(a) && isAppDownloadable(a));
+    if (queue.length === 0) return;
+    for (const app of queue) {
+      await triggerInstallCheck(app.originalBundleName, { forceFreshDownload: true });
+      if (state.activeModal === "conflict") {
+        showToast(`更新 ${app.name} 需要确认签名冲突决策，已暂停批量队列`);
+        break;
+      }
+    }
   });
 
   document.getElementById("btnRefreshStoreSources")?.addEventListener("click", async () => {
@@ -317,25 +414,60 @@ export function bindStoreEvents(): void {
 
   const searchEl = document.getElementById("storeSearchInput") as HTMLInputElement | null;
   const clearSearchBtn = document.getElementById("btnClearStoreSearch") as HTMLButtonElement | null;
-  const refreshStoreGridOnly = () => {
+  let composing = false;
+  const refreshStoreGridAndCategories = () => {
     if (clearSearchBtn) clearSearchBtn.style.display = state.searchKw ? "inline-flex" : "none";
     const grid = document.getElementById("storeAppGrid");
     if (grid) {
       grid.innerHTML = renderStoreGridHtml();
       bindStoreGridEvents();
     }
+    const catBar = document.getElementById("storeCategoryBar");
+    if (catBar) {
+      const loc = resolveLocale(state.localePref);
+      const baseCount = state.apps.filter((a) => matchesBaseStoreFilters(a, true)).length;
+      const cats = getDetectedCategories();
+      catBar.innerHTML =
+        `<button class="filter-chip ${state.storeCategoryFilter === "all" ? "active" : ""}" data-store-cat="all">${loc === "en" ? "All Categories" : "全部分类"} (${baseCount})</button>` +
+        cats.map((c) => `<button class="filter-chip ${state.storeCategoryFilter === c.name ? "active" : ""}" data-store-cat="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${c.count})</button>`).join("");
+      catBar.querySelectorAll<HTMLButtonElement>("[data-store-cat]").forEach((btn) => {
+        btn.onclick = () => {
+          state.storeCategoryFilter = btn.dataset.storeCat || "all";
+          requestRender();
+        };
+      });
+    }
   };
-  searchEl?.addEventListener("input", (e) => {
+  const scheduleSearchRefresh = () => {
+    if (clearSearchBtn) clearSearchBtn.style.display = state.searchKw ? "inline-flex" : "none";
+    if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = window.setTimeout(() => {
+      searchDebounceTimer = null;
+      refreshStoreGridAndCategories();
+    }, SEARCH_DEBOUNCE_MS);
+  };
+  searchEl?.addEventListener("compositionstart", () => { composing = true; });
+  searchEl?.addEventListener("compositionend", (e) => {
+    composing = false;
     state.searchKw = (e.target as HTMLInputElement).value;
-    refreshStoreGridOnly();
+    scheduleSearchRefresh();
+  });
+  searchEl?.addEventListener("input", (e) => {
+    if (composing) return;
+    state.searchKw = (e.target as HTMLInputElement).value;
+    scheduleSearchRefresh();
   });
   clearSearchBtn?.addEventListener("click", () => {
+    if (searchDebounceTimer !== null) {
+      window.clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     state.searchKw = "";
     if (searchEl) {
       searchEl.value = "";
       searchEl.focus();
     }
-    refreshStoreGridOnly();
+    refreshStoreGridAndCategories();
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-compat]").forEach((btn) => {
@@ -360,16 +492,4 @@ export function bindStoreEvents(): void {
   });
 
   bindStoreGridEvents();
-
-  document.getElementById("btnCloseDrawer")?.addEventListener("click", () => {
-    state.drawerAppId = null;
-    requestRender();
-  });
-
-  document.getElementById("drawerBackdrop")?.addEventListener("click", (e) => {
-    if (e.target === e.currentTarget) {
-      state.drawerAppId = null;
-      requestRender();
-    }
-  });
 }

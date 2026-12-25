@@ -14,6 +14,12 @@ include(FetchContent)
 
 get_filename_component(ARKDOCK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(THIRD_PARTY_DIR "${ARKDOCK_ROOT}/third_party")
+if(NOT MSVC)
+  add_compile_options(
+    "-ffile-prefix-map=${ARKDOCK_ROOT}=."
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=."
+  )
+endif()
 
 # ============================================================================
 # 1. 自动解析依赖（优先复用 third_party/，缺失时由 FetchContent 自动拉取）
@@ -459,5 +465,11 @@ if(ARKDOCK_BUILD_CLI)
     target_compile_options(arkdock-hapsigner PRIVATE /GR- /utf-8)
   else()
     target_compile_options(arkdock-hapsigner PRIVATE -fno-rtti)
+    if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
+      add_custom_command(TARGET arkdock-hapsigner POST_BUILD
+        COMMAND strip -S "$<TARGET_FILE:arkdock-hapsigner>"
+        COMMENT "Stripping local debug map paths from arkdock-hapsigner"
+      )
+    endif()
   endif()
 endif()

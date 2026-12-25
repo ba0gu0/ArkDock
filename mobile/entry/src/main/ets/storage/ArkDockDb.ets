@@ -1,6 +1,10 @@
 import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 
+export const LEGACY_BUILTIN_REPO_URL = 'local://repo/default-source.json';
+export const OFFICIAL_REMOTE_REPO_URL =
+  'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json';
+
 export interface DbRepoRow {
   id: string;
   name: string;
@@ -20,6 +24,9 @@ export interface DbStoreAppRow {
   sizeLabel: string;
   category: string;
   description: string;
+  iconUrl?: string;
+  highlightsJson?: string;
+  screenshotsJson?: string;
   downloadUrl: string;
   sourceType: string;
   updatedAt: number;
@@ -84,7 +91,15 @@ export class ArkDockDb {
     try {
       const rdb = await relationalStore.getRdbStore(ctx, DB_CONFIG);
       await rdb.executeSql('CREATE TABLE IF NOT EXISTS repos (id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, repo_type TEXT NOT NULL, app_count INTEGER NOT NULL, enabled INTEGER NOT NULL, last_synced_at INTEGER NOT NULL)');
-      await rdb.executeSql('CREATE TABLE IF NOT EXISTS store_apps (id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, name TEXT NOT NULL, bundle_name TEXT NOT NULL, version TEXT NOT NULL, size_label TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL, download_url TEXT NOT NULL, source_type TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+      await rdb.executeSql('CREATE TABLE IF NOT EXISTS store_apps (id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, name TEXT NOT NULL, bundle_name TEXT NOT NULL, version TEXT NOT NULL, size_label TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL, icon_url TEXT NOT NULL DEFAULT \'\', highlights_json TEXT NOT NULL DEFAULT \'\', screenshots_json TEXT NOT NULL DEFAULT \'\', download_url TEXT NOT NULL, source_type TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+      try { await rdb.executeSql('ALTER TABLE store_apps ADD COLUMN icon_url TEXT NOT NULL DEFAULT \'\''); } catch { /* already migrated */ }
+      try { await rdb.executeSql('ALTER TABLE store_apps ADD COLUMN highlights_json TEXT NOT NULL DEFAULT \'\''); } catch { /* already migrated */ }
+      try { await rdb.executeSql('ALTER TABLE store_apps ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT \'\''); } catch { /* already migrated */ }
+      try {
+        await rdb.executeSql(
+          `UPDATE repos SET url = '${OFFICIAL_REMOTE_REPO_URL}' WHERE id = 'official-arkdock' AND url = '${LEGACY_BUILTIN_REPO_URL}'`
+        );
+      } catch { /* ignore migration error */ }
       await rdb.executeSql('CREATE TABLE IF NOT EXISTS managed_apps (bundle_name TEXT PRIMARY KEY, app_name TEXT NOT NULL, version TEXT NOT NULL, original_bundle_name TEXT NOT NULL, coexist INTEGER NOT NULL, installed_at INTEGER NOT NULL, expire_at INTEGER NOT NULL, renew_track TEXT NOT NULL, source_repo TEXT NOT NULL, last_status TEXT NOT NULL)');
       await rdb.executeSql('CREATE TABLE IF NOT EXISTS local_sign_history (id INTEGER PRIMARY KEY AUTOINCREMENT, hap_path TEXT NOT NULL, app_name TEXT NOT NULL, original_bundle_name TEXT NOT NULL, signed_bundle_name TEXT NOT NULL, version TEXT NOT NULL, acl_risk_level TEXT NOT NULL, auto_acl_json TEXT NOT NULL, abc_patched_hits INTEGER NOT NULL, signed_at INTEGER NOT NULL, status TEXT NOT NULL)');
       await rdb.executeSql('CREATE TABLE IF NOT EXISTS kv_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)');
@@ -104,8 +119,8 @@ export class ArkDockDb {
     const now = Date.now();
     await ArkDockDb.upsertRepo({
       id: 'official-arkdock',
-      name: 'ArkDock 官方开源源',
-      url: 'local://repo/default-source.json',
+      name: 'ArkDock 官方开源主源',
+      url: OFFICIAL_REMOTE_REPO_URL,
       repoType: 'arkdock',
       appCount: 0,
       enabled: true,
@@ -190,6 +205,9 @@ export class ArkDockDb {
     let rs: relationalStore.ResultSet | null = null;
     try {
       rs = await ArkDockDb.store.query(predicates);
+      const idxIcon = rs.getColumnIndex('icon_url');
+      const idxHighlights = rs.getColumnIndex('highlights_json');
+      const idxScreenshots = rs.getColumnIndex('screenshots_json');
       while (rs.goToNextRow()) {
         const repoId = rs.getString(rs.getColumnIndex('repo_id'));
         const key = rs.getString(rs.getColumnIndex('id'));
@@ -203,6 +221,9 @@ export class ArkDockDb {
           sizeLabel: rs.getString(rs.getColumnIndex('size_label')),
           category: rs.getString(rs.getColumnIndex('category')),
           description: rs.getString(rs.getColumnIndex('description')),
+          iconUrl: idxIcon >= 0 ? rs.getString(idxIcon) : '',
+          highlightsJson: idxHighlights >= 0 ? rs.getString(idxHighlights) : '',
+          screenshotsJson: idxScreenshots >= 0 ? rs.getString(idxScreenshots) : '',
           downloadUrl: rs.getString(rs.getColumnIndex('download_url')),
           sourceType: rs.getString(rs.getColumnIndex('source_type')),
           updatedAt: rs.getLong(rs.getColumnIndex('updated_at'))
@@ -222,7 +243,7 @@ export class ArkDockDb {
   static async replaceRepoApps(repoId: string, apps: Array<DbStoreAppRow>, revision?: DbRepoRow,
     nextName?: string, migrated: Array<DbStoreAppRow> = []): Promise<boolean> {
     const db = ArkDockDb.store;
-    if (!db) return false;
+    if (!db || apps.length === 0) return false;
     let active = false;
     try {
       db.beginTransaction();
@@ -257,6 +278,9 @@ export class ArkDockDb {
           size_label: a.sizeLabel,
           category: a.category,
           description: a.description,
+          icon_url: a.iconUrl ?? '',
+          highlights_json: a.highlightsJson ?? '',
+          screenshots_json: a.screenshotsJson ?? '',
           download_url: a.downloadUrl,
           source_type: a.sourceType,
           updated_at: a.updatedAt

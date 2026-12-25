@@ -1,22 +1,24 @@
 import { storeDownloadUrl } from '../store/StoreDownload';
-import { LengthMetrics } from '@kit.ArkUI';
-import { RepoItem, StoreApp } from '../model/UiModels';
+import { StoreApp } from '../model/UiModels';
+import { AppIconAvatar } from './AppIconAvatar';
+import { StoreAppDataSource } from './StoreAppDataSource';
 
 @Component
-struct StoreFilterChip {
+struct CategoryPill {
   @Prop label: ResourceStr = '';
   @Prop selected: boolean = false;
   onSelect: () => void = () => {};
 
   build() {
-    Button(this.label, { type: ButtonType.Capsule })
-      .height(40)
+    Button(this.label, { type: ButtonType.Normal })
+      .height(32)
+      .borderRadius(8)
       .padding({ left: 12, right: 12 })
-      .fontSize(13)
+      .fontSize(12.5)
       .fontWeight(this.selected ? FontWeight.Bold : FontWeight.Medium)
       .fontColor(this.selected ? $r('app.color.brand') : $r('app.color.text_secondary'))
-      .backgroundColor(this.selected ? $r('app.color.brand_soft') : $r('app.color.bg_surface'))
-      .border({ width: 1, color: this.selected ? $r('app.color.brand') : Color.Transparent })
+      .backgroundColor(this.selected ? $r('app.color.brand_soft') : $r('app.color.bg_card'))
+      .border({ width: 1, radius: 8, color: this.selected ? $r('app.color.brand') : Color.Transparent })
       .accessibilityDescription(this.selected ? $r('app.string.ui_selected') : $r('app.string.ui_not_selected'))
       .onClick(() => { this.onSelect(); })
   }
@@ -24,50 +26,37 @@ struct StoreFilterChip {
 
 @Component
 export struct StoreTabView {
-  @Link storeSearch: string;
-  @Link compatFilter: string;
-  @Link categoryFilter: string;
-  @Link statusFilter: string;
-  @Link selectedRepoId: string;
+  @Link @Watch('rebuildFilteredData') storeSearch: string;
+  @Link @Watch('rebuildFilteredData') categoryFilter: string;
+  @Link @Watch('rebuildFilteredData') statusFilter: string;
 
   @Prop @Watch('reconcileFilters') apps: Array<StoreApp> = [];
-  @Prop repos: Array<RepoItem> = [];
+  @Prop @Watch('reconcileFilters') hdcdOnline: boolean = false;
   @Prop wideLayout: boolean = false;
   @Prop compactLayout: boolean = false;
   @Prop busyDownloadId: string = '';
   @Prop busyInstallAppId: string = '';
   @Prop busyOnDeviceInstall: boolean = false;
-  @Link filtersOpen: boolean;
   @State private twoColumns: boolean = false;
+  @State private filteredCount: number = 0;
+  @State private cachedCategories: Array<string> = [];
   @Prop notice: string = '';
   @Prop busy: boolean = false;
+  @StorageProp('navBarBottom') navBarBottom: number = 0;
 
-  onRefreshRepos: () => void = () => {};
+  private readonly dataSource: StoreAppDataSource = new StoreAppDataSource();
 
+  onCheckUpdates: () => void = () => {};
   onSelectApp: (app: StoreApp) => void = () => {};
   onTriggerInstall: (app: StoreApp) => void = () => {};
   onLaunchApp: (bundleName: string) => void = () => {};
   onOpenRepoModal: () => void = () => {};
 
-  private appIconColor(id: string): string {
-    const palette: Array<string> = [
-      '#1D4ED8',
-      '#0F766E',
-      '#4338CA',
-      '#047857',
-      '#B45309',
-      '#6D28D9',
-      '#0369A1',
-      '#334155'
-    ];
-    let hash = 0;
-    for (let i = 0; i < id.length; i++) {
-      hash = (hash * 31 + id.charCodeAt(i)) % 997;
-    }
-    return palette[Math.abs(hash) % palette.length];
+  aboutToAppear(): void {
+    this.reconcileFilters();
   }
 
-  private detectedCategories(): Array<string> {
+  private computeCategories(): Array<string> {
     const seen = new Set<string>();
     const list: Array<string> = [];
     for (let i = 0; i < this.apps.length; i++) {
@@ -80,13 +69,11 @@ export struct StoreTabView {
     return list;
   }
 
-  private filteredApps(): Array<StoreApp> {
+  private rebuildFilteredData(): void {
     const kw = this.storeSearch.trim().toLowerCase();
-    return this.apps.filter((a: StoreApp) => {
+    const filtered = this.apps.filter((a: StoreApp) => {
       const appCat = (a.category || '未分类').trim() || '未分类';
-      const okCompat = this.compatFilter === 'all' || a.compat === this.compatFilter;
       const okCategory = this.categoryFilter === 'all' || appCat === this.categoryFilter;
-      const okRepo = this.selectedRepoId === 'all' || (a.repoId || '') === this.selectedRepoId;
       const okStatus = this.statusFilter === 'all'
         ? true
         : this.statusFilter === 'installed'
@@ -97,107 +84,20 @@ export struct StoreTabView {
         a.bundleName.toLowerCase().includes(kw) ||
         a.summary.toLowerCase().includes(kw) ||
         appCat.toLowerCase().includes(kw);
-      return okCompat && okCategory && okRepo && okStatus && okKw;
+      return okCategory && okStatus && okKw;
     }).sort((a: StoreApp, b: StoreApp) => Number(Boolean(b.hasUpdate)) - Number(Boolean(a.hasUpdate)));
-  }
-
-  private extraFilterCount(): number {
-    return Number(this.compatFilter !== 'all') + Number(this.categoryFilter !== 'all') +
-      Number(this.selectedRepoId !== 'all');
-  }
-
-  private clearExtraFilters(): void {
-    this.compatFilter = 'all';
-    this.categoryFilter = 'all';
-    this.selectedRepoId = 'all';
+    this.filteredCount = filtered.length;
+    this.dataSource.update(filtered);
   }
 
   private isMobileDownloadable(app: StoreApp): boolean {
     return storeDownloadUrl(app).length > 0;
   }
 
-  @Builder
-  FilterTitle(title: Resource) {
-    Text(title)
-      .width('100%')
-      .fontSize(12)
-      .fontWeight(FontWeight.Bold)
-      .fontColor($r('app.color.text_secondary'))
-  }
-
-  @Builder
-  FilterPanel() {
-    Column({ space: 6 }) {
-      Scroll() {
-        Column({ space: 8 }) {
-          if (this.apps.some((a: StoreApp) => a.compat !== 'full')) {
-            this.FilterTitle($r('app.string.store_compat'))
-            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-              StoreFilterChip({ label: $r('app.string.store_all'), selected: this.compatFilter === 'all',
-                onSelect: () => { this.compatFilter = 'all'; } })
-              StoreFilterChip({ label: $r('app.string.store_full'), selected: this.compatFilter === 'full',
-                onSelect: () => { this.compatFilter = 'full'; } })
-              StoreFilterChip({ label: $r('app.string.store_trim'), selected: this.compatFilter === 'trimmed',
-                onSelect: () => { this.compatFilter = 'trimmed'; } })
-              StoreFilterChip({ label: $r('app.string.store_manual'), selected: this.compatFilter === 'manual_acl',
-                onSelect: () => { this.compatFilter = 'manual_acl'; } })
-            }
-          }
-          if (this.apps.length > 0) {
-            this.FilterTitle($r('app.string.store_category'))
-            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-              StoreFilterChip({ label: $r('app.string.store_all'), selected: this.categoryFilter === 'all',
-              onSelect: () => { this.categoryFilter = 'all'; } })
-              ForEach(this.detectedCategories(), (cat: string) => {
-                StoreFilterChip({ label: cat, selected: this.categoryFilter === cat,
-              onSelect: () => { this.categoryFilter = cat; } })
-              }, (cat: string) => cat)
-            }
-          }
-          if (this.repos.length > 1) {
-            this.FilterTitle($r('app.string.store_repo'))
-            Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
-              StoreFilterChip({ label: $r('app.string.store_all'), selected: this.selectedRepoId === 'all',
-              onSelect: () => { this.selectedRepoId = 'all'; } })
-              ForEach(this.repos, (repo: RepoItem) => {
-                StoreFilterChip({ label: repo.name, selected: this.selectedRepoId === (repo.id || repo.url),
-              onSelect: () => { this.selectedRepoId = repo.id || repo.url; } })
-              }, (repo: RepoItem) => repo.id || repo.url)
-            }
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-      .align(Alignment.TopStart)
-      .width('100%')
-      .layoutWeight(1)
-      .scrollBar(BarState.Auto)
-
-      Row({ space: 8 }) {
-        Blank()
-        Button($r('app.string.store_reset'), { type: ButtonType.Capsule })
-            .height(40)
-            .fontSize(13)
-            .fontColor($r('app.color.text_secondary'))
-            .backgroundColor($r('app.color.bg_surface'))
-            .onClick(() => { this.clearExtraFilters(); })
-        Button($r('app.string.store_close'), { type: ButtonType.Capsule })
-          .height(40)
-          .fontSize(13)
-          .backgroundColor($r('app.color.primary_fill'))
-          .fontColor(Color.White)
-          .onClick(() => { this.filtersOpen = false; })
-      }.width('100%')
-    }
-    .width('100%')
-    .layoutWeight(1)
-    .padding(12)
-    .borderRadius(16)
-    .backgroundColor($r('app.color.bg_card'))
-  }
-
   private primaryLabel(app: StoreApp): Resource {
     if (this.busyDownloadId === app.id) return $r('app.string.store_busy');
     if (this.busyInstallAppId === app.id) return $r('app.string.store_signing');
+    if (!this.hdcdOnline) return $r('app.string.store_details');
     if (app.hasUpdate) return $r('app.string.store_update');
     if (app.installedVersion) return $r('app.string.store_open');
     return this.isMobileDownloadable(app) ? $r('app.string.store_install') : $r('app.string.store_details');
@@ -212,21 +112,21 @@ export struct StoreTabView {
   }
 
   private reconcileFilters(): void {
-    if (this.apps.length === 0) this.filtersOpen = false;
-    if (this.compatFilter !== 'all' && !this.apps.some((a: StoreApp) => a.compat === this.compatFilter)) {
-      this.compatFilter = 'all';
+    const cats = this.computeCategories();
+    this.cachedCategories = cats;
+    if (this.statusFilter === 'updatable' && (!this.hdcdOnline || !this.countUpdates())) {
+      this.statusFilter = 'all';
     }
-    if (this.statusFilter === 'updatable' && !this.countUpdates()) this.statusFilter = 'all';
-    if (this.categoryFilter !== 'all' && !this.detectedCategories().includes(this.categoryFilter)) {
+    if (this.categoryFilter !== 'all' && !cats.includes(this.categoryFilter)) {
       this.categoryFilter = 'all';
     }
-    if (this.selectedRepoId !== 'all' && !this.apps.some((a: StoreApp) => a.repoId === this.selectedRepoId)) {
-      this.selectedRepoId = 'all';
-    }
+    this.rebuildFilteredData();
   }
 
   private selectPrimary(app: StoreApp): void {
-    if (app.installedVersion && !app.hasUpdate) {
+    if (!this.hdcdOnline) {
+      this.onSelectApp(app);
+    } else if (app.installedVersion && !app.hasUpdate) {
       this.onLaunchApp(app.bundleName);
     } else if (app.hasUpdate || !this.isMobileDownloadable(app)) {
       this.onSelectApp(app);
@@ -239,7 +139,7 @@ export struct StoreTabView {
     const parts: Array<string> = [];
     if (app.installedVersion) {
       parts.push(`已装 ${app.installedVersion.replace(/^[vV]/, '')}`);
-      if (app.hasUpdate) parts.push(`→ ${app.checkedVersion}`);
+      if (app.hasUpdate) parts.push(this.hdcdOnline ? `→ ${app.checkedVersion}` : `新版 ${app.checkedVersion}`);
       else if (app.checkNote) parts.push(app.checkNote);
       else if (app.category) parts.push(app.category);
     } else {
@@ -256,18 +156,21 @@ export struct StoreTabView {
   AppRow(app: StoreApp) {
     Row({ space: 8 }) {
       Row({ space: 11 }) {
-        Text(app.name.slice(0, 2).toUpperCase())
-          .width(46).height(46).fontSize(15).fontWeight(FontWeight.Bold)
-          .fontColor(Color.White).textAlign(TextAlign.Center)
-          .borderRadius(13).backgroundColor(this.appIconColor(app.id))
+        AppIconAvatar({
+          appId: app.id,
+          appName: app.name,
+          iconUrl: app.iconUrl || '',
+          boxSize: 46,
+          radius: 13
+        })
         Column({ space: 3 }) {
           Text(app.name)
             .fontSize(16).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.appInfo(app))
-            .fontSize(12).fontWeight(app.hasUpdate ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(app.hasUpdate ? $r('app.color.brand') : $r('app.color.text_secondary'))
+            .fontSize(12).fontWeight(this.hdcdOnline && app.hasUpdate ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.hdcdOnline && app.hasUpdate ? $r('app.color.brand') : $r('app.color.text_secondary'))
             .maxLines(app.checkNote ? 2 : 1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (app.summary && app.summary !== app.bundleName && !this.compactLayout && !app.checkNote) {
@@ -283,12 +186,13 @@ export struct StoreTabView {
       .accessibilityDescription($r('app.string.store_details'))
       .onClick(() => { if (!this.busy) this.onSelectApp(app); })
 
-      Button(this.primaryLabel(app), { type: ButtonType.Capsule })
-        .height(40).constraintSize({ minWidth: 60, maxWidth: 88 })
+      Button(this.primaryLabel(app), { type: ButtonType.Normal })
+        .height(36).constraintSize({ minWidth: 58, maxWidth: 88 })
+        .borderRadius(10)
         .padding({ left: 12, right: 12 })
         .fontSize(13).fontWeight(FontWeight.Bold)
-        .fontColor(app.hasUpdate ? Color.White : $r('app.color.brand'))
-        .backgroundColor(app.hasUpdate ? $r('app.color.primary_fill') : $r('app.color.brand_soft'))
+        .fontColor(this.hdcdOnline && app.hasUpdate ? Color.White : $r('app.color.brand'))
+        .backgroundColor(this.hdcdOnline && app.hasUpdate ? $r('app.color.primary_fill') : $r('app.color.brand_soft'))
         .enabled(!this.busy && !this.busyDownloadId && !this.busyOnDeviceInstall)
         .onClick(() => { this.selectPrimary(app); })
     }
@@ -306,32 +210,64 @@ export struct StoreTabView {
         .fontSize(14).minFontSize(11).maxFontSize(14).maxLines(1)
         .fontWeight(this.statusFilter === value ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.statusFilter === value ? $r('app.color.brand') : $r('app.color.text_secondary'))
-        .height(36)
+        .height(34)
       Row().width(22).height(3).borderRadius(2)
         .backgroundColor(this.statusFilter === value ? $r('app.color.brand') : Color.Transparent)
     }
     .layoutWeight(1)
-    .height(42).justifyContent(FlexAlign.Center)
+    .height(40).justifyContent(FlexAlign.Center)
     .accessibilityGroup(true)
     .accessibilityDescription(this.statusFilter === value ? $r('app.string.ui_selected') : $r('app.string.ui_not_selected'))
-    .onClick(() => { this.statusFilter = value; this.filtersOpen = false; })
+    .onClick(() => { this.statusFilter = value; })
+  }
+
+  @Builder
+  CategoryBar() {
+    if (this.cachedCategories.length > 1) {
+      Scroll() {
+        Row({ space: 8 }) {
+          CategoryPill({
+            label: $r('app.string.store_all'),
+            selected: this.categoryFilter === 'all',
+            onSelect: () => { this.categoryFilter = 'all'; }
+          })
+          ForEach(this.cachedCategories, (cat: string) => {
+            CategoryPill({
+              label: cat,
+              selected: this.categoryFilter === cat,
+              onSelect: () => { this.categoryFilter = cat; }
+            })
+          }, (cat: string) => cat)
+        }
+        .padding({ right: 4 })
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+    }
   }
 
   @Builder
   StoreToolbar() {
-    Row({ space: 4 }) {
+    Row({ space: 6 }) {
       Row() {
         this.StatusTab('all')
         this.StatusTab('installed')
-        if (this.countUpdates() > 0) {
+        if (this.hdcdOnline && this.countUpdates() > 0) {
           this.StatusTab('updatable')
         }
-      }.layoutWeight(1).constraintSize({ maxWidth: this.countUpdates() > 0 ? 250 : 158 })
-      Button($r('app.string.store_refresh_sources'), { type: ButtonType.Normal })
-        .height(42).fontSize(13).padding({ left: 4, right: 4 })
-        .fontColor($r('app.color.brand')).backgroundColor(Color.Transparent)
-        .enabled(!this.busy).onClick(() => { this.onRefreshRepos(); })
-    }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+      }.layoutWeight(1).constraintSize({ maxWidth: this.hdcdOnline && this.countUpdates() > 0 ? 236 : 158 })
+      Button(this.busy ? $r('app.string.store_checking') : $r('app.string.store_check'), { type: ButtonType.Normal })
+        .height(34)
+        .borderRadius(8)
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .padding({ left: 10, right: 10 })
+        .fontColor($r('app.color.brand'))
+        .backgroundColor($r('app.color.brand_soft'))
+        .enabled(!this.busy)
+        .onClick(() => { this.onCheckUpdates(); })
+    }.width('100%').justifyContent(FlexAlign.SpaceBetween).alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -345,7 +281,7 @@ export struct StoreTabView {
           .fontSize(12).lineHeight(18).maxLines(2)
           .fontColor($r('app.color.text_secondary'))
           .layoutWeight(1)
-      }.width('100%').padding({ left: 4, right: 4, bottom: 3 })
+      }.width('100%').padding({ left: 4, right: 4, bottom: 2 })
     }
   }
 
@@ -374,8 +310,9 @@ export struct StoreTabView {
         .fontSize(13)
         .fontColor($r('app.color.text_muted'))
         .textAlign(TextAlign.Center)
-      Button(this.apps.length === 0 ? $r('app.string.store_manage') : $r('app.string.store_reset_all'))
-        .height(44)
+      Button(this.apps.length === 0 ? $r('app.string.store_manage') : $r('app.string.store_reset_all'), { type: ButtonType.Normal })
+        .height(42)
+        .borderRadius(10)
         .fontSize(13)
         .fontWeight(FontWeight.Bold)
         .backgroundColor($r('app.color.brand_soft'))
@@ -386,8 +323,7 @@ export struct StoreTabView {
           } else {
             this.storeSearch = '';
             this.statusFilter = 'all';
-            this.clearExtraFilters();
-            this.filtersOpen = false;
+            this.categoryFilter = 'all';
           }
         })
     }
@@ -400,79 +336,67 @@ export struct StoreTabView {
   @Builder
   SearchBar() {
     Row({ space: 8 }) {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontSize(16)
-          .fontColor([$r('app.color.text_muted')])
-        TextInput({ text: this.storeSearch, placeholder: $r('app.string.store_search') })
-          .layoutWeight(1)
-          .height(44)
-          .fontSize(14)
-          .fontColor($r('app.color.text_primary'))
-          .placeholderColor($r('app.color.text_muted'))
-          .placeholderFont({ size: 13 })
-          .backgroundColor(Color.Transparent)
-          .padding({ left: 0, right: 0 })
-          .cancelButton({ style: CancelButtonStyle.INPUT })
-          .onChange((v: string) => { this.storeSearch = v; })
-      }
-      .layoutWeight(1)
-      .padding({ left: 12, right: 4 })
-      .borderRadius(14)
-      .backgroundColor($r('app.color.bg_card'))
-      .alignItems(VerticalAlign.Center)
-      Button(this.extraFilterCount() > 0
-        ? $r('app.string.store_filter_count', this.extraFilterCount()) : $r('app.string.store_filters'))
-        .height(44)
-        .padding({ left: 12, right: 12 })
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.filtersOpen || this.extraFilterCount() > 0
-          ? $r('app.color.brand') : $r('app.color.text_secondary'))
-        .backgroundColor(this.filtersOpen || this.extraFilterCount() > 0
-          ? $r('app.color.brand_soft') : $r('app.color.bg_card'))
-        .accessibilityDescription(this.filtersOpen ? $r('app.string.ui_expanded') : $r('app.string.ui_collapsed'))
-        .enabled(this.apps.length > 0)
-        .onClick(() => { this.filtersOpen = !this.filtersOpen; })
-    }.width('100%')
+      SymbolGlyph($r('sys.symbol.magnifyingglass'))
+        .fontSize(16)
+        .fontColor([$r('app.color.text_muted')])
+      TextInput({ text: this.storeSearch, placeholder: $r('app.string.store_search') })
+        .layoutWeight(1)
+        .height(42)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .placeholderColor($r('app.color.text_muted'))
+        .placeholderFont({ size: 13 })
+        .backgroundColor(Color.Transparent)
+        .padding({ left: 0, right: 0 })
+        .cancelButton({ style: CancelButtonStyle.INPUT })
+        .onChange((v: string) => { this.storeSearch = v; })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 4 })
+    .borderRadius(14)
+    .backgroundColor($r('app.color.bg_card'))
+    .alignItems(VerticalAlign.Center)
   }
 
   build() {
-    Column({ space: this.compactLayout ? 4 : 7 }) {
+    Column({ space: this.compactLayout ? 5 : 8 }) {
       if (this.twoColumns) {
         Row({ space: 12 }) {
           Column() { this.SearchBar() }.layoutWeight(1)
           Column() { this.StoreToolbar() }.width(324)
         }.width('100%')
+        this.CategoryBar()
       } else {
         this.SearchBar()
+        this.CategoryBar()
         this.StoreToolbar()
       }
       this.StoreNotice()
-      if (this.filtersOpen && this.apps.length > 0) {
-        this.FilterPanel()
-      } else if (this.filteredApps().length === 0) {
+      if (this.filteredCount === 0) {
         Scroll() {
-          Column() { this.EmptyCard() }.width('100%')
+          Column() { this.EmptyCard() }
+            .width('100%')
+            .padding({ bottom: this.wideLayout ? 16 : 92 + Math.max(10, this.navBarBottom) })
         }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       } else {
         List({ space: 1 }) {
-          ForEach(this.filteredApps(), (app: StoreApp) => {
+          LazyForEach(this.dataSource, (app: StoreApp) => {
             ListItem() { this.AppRow(app) }
-          })
+          }, (app: StoreApp) => `${app.id}_${app.installedVersion || ''}_${app.hasUpdate ? '1' : '0'}_${app.iconUrl || ''}_${app.checkNote || ''}`)
         }
         .width('100%')
+        .cachedCount(6)
         .lanes(this.twoColumns ? 2 : 1, 1)
         .alignListItem(ListItemAlign.Start)
         .scrollBar(BarState.Auto)
-        .borderRadius(17)
+        .contentEndOffset(this.wideLayout ? 16 : 92 + Math.max(10, this.navBarBottom))
+        .borderRadius({ topLeft: 17, topRight: 17 })
         .clip(true)
         .layoutWeight(1)
       }
     }
     .width('100%')
-    .padding({ bottom: 10 })
     .layoutWeight(1)
-    .onAreaChange((oldArea: Area, newArea: Area) => { this.twoColumns = Number(newArea.width) >= 604; })
+    .onAreaChange((_oldArea: Area, newArea: Area) => { this.twoColumns = Number(newArea.width) >= 604; })
   }
 }

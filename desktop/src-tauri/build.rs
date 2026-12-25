@@ -70,7 +70,12 @@ fn build_hapsigner_sidecar() {
         .join("cmake-hapsigner")
         .join(&target);
 
-    let is_configured = build_dir.join("CMakeCache.txt").exists()
+    let cache_text = fs::read_to_string(build_dir.join("CMakeCache.txt")).unwrap_or_default();
+    let want_static = env::var("ARKDOCK_STATIC_OPENSSL").ok().as_deref() == Some("1");
+    let cache_matches = !cache_text.is_empty()
+        && (is_windows || cache_text.contains(&format!("CMAKE_BUILD_TYPE:STRING={cmake_cfg}")))
+        && (!want_static || cache_text.contains("ARKDOCK_STATIC_OPENSSL:BOOL=ON"));
+    let is_configured = cache_matches
         && (build_dir.join("Makefile").exists()
             || build_dir.join("build.ninja").exists()
             || build_dir.join("arkdock_poc2_resigner.sln").exists()

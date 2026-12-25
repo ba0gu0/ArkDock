@@ -38,6 +38,7 @@ add_library(arkdock_core STATIC
   src/sync/sync_crypto.cpp
   src/sync/lan_pair_crypto.cpp
   src/renew/renew_policy.cpp
+  src/repo/release_policy.cpp
   src/repo/source_parser.cpp
   src/signer/cred_inspector.cpp
   src/signer/hap_inspector.cpp

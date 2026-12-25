@@ -25,6 +25,15 @@
     { "name": "hero_end", "value": "#174AC1" },
     { "name": "on_hero", "value": "#E0EEFF" },
     { "name": "hero_button", "value": "#30FFFFFF" },
-    { "name": "hero_divider", "value": "#40FFFFFF" }
+    { "name": "hero_divider", "value": "#40FFFFFF" },
+    { "name": "glass_dock_bg", "value": "#9EEEF3FB" },
+    { "name": "glass_dock_sheen_top", "value": "#6BFFFFFF" },
+    { "name": "glass_dock_sheen_mid", "value": "#0AFFFFFF" },
+    { "name": "glass_dock_sheen_bottom", "value": "#2EFFFFFF" },
+    { "name": "glass_dock_border", "value": "#DEFFFFFF" },
+    { "name": "glass_dock_shadow", "value": "#220F172A" },
+    { "name": "glass_active_bg", "value": "#CCFFFFFF" },
+    { "name": "glass_active_border", "value": "#F2FFFFFF" },
+    { "name": "glass_active_shadow", "value": "#1A1559D9" }
   ]
 }

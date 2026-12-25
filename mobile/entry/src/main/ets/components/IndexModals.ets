@@ -1,123 +1,6 @@
-import { storeDownloadUrl } from '../store/StoreDownload';
-import { RepoItem, StoreApp } from '../model/UiModels';
+import { RepoItem } from '../model/UiModels';
+export { StoreAppDetailModal } from './StoreAppDetailModal';
 
-@Component
-export struct StoreAppDetailModal {
-  @Prop app: StoreApp;
-  @Prop busyDownloadId: string = '';
-  @Prop busyOnDeviceInstall: boolean = false;
-  onDownloadAndInspect: (app: StoreApp) => void = () => {};
-  onTriggerInstall: (app: StoreApp) => void = () => {};
-  onClose: () => void = () => {};
-
-  private isDownloadable(): boolean {
-    return storeDownloadUrl(this.app).length > 0;
-  }
-
-  build() {
-    Column() {
-      Blank().onClick(() => { this.onClose(); })
-
-      Column({ space: 12 }) {
-        Row().width(38).height(4).borderRadius(2).backgroundColor($r('app.color.bg_surface'))
-
-        Row({ space: 10 }) {
-          Column({ space: 2 }) {
-            Text(`${this.app.name} ${this.app.hasUpdate ? 'v' + this.app.checkedVersion : this.app.version}`)
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-            Text(this.app.category || '未分类')
-              .fontSize(12)
-              .fontColor($r('app.color.text_muted'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-
-          Button('关闭', { type: ButtonType.Capsule })
-            .fontSize(12)
-            .height(40)
-            .backgroundColor($r('app.color.bg_surface'))
-            .fontColor($r('app.color.text_primary'))
-            .onClick(() => { this.onClose(); })
-        }.width('100%').alignItems(VerticalAlign.Center)
-
-        Scroll() {
-          Column({ space: 12 }) {
-            if (this.app.installedVersion) {
-              Text(`已安装 ${this.app.installedVersion}${this.app.checkNote ? ' · ' + this.app.checkNote : ''}`)
-                .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.brand')).width('100%')
-            }
-            if (this.app.summary) {
-              Text(this.app.summary).fontSize(14).lineHeight(21)
-                .fontColor($r('app.color.text_primary')).width('100%')
-            }
-            if (this.app.aclNote.length > 0) {
-              Text(this.app.aclNote)
-                .fontSize(12.5)
-                .lineHeight(18)
-                .fontColor($r('app.color.brand'))
-                .backgroundColor($r('app.color.brand_soft'))
-                .padding(12)
-                .borderRadius(14)
-                .width('100%')
-            }
-
-            if (this.app.changelog.length > 0) {
-              Text(this.app.changelog)
-                .fontSize(13)
-                .lineHeight(19)
-                .fontColor($r('app.color.text_secondary'))
-                .width('100%')
-            }
-
-            if (this.app.sha256.length > 0) {
-              Text(`SHA-256: ${this.app.sha256}`)
-                .fontSize(11)
-                .fontColor($r('app.color.text_muted'))
-                .copyOption(CopyOptions.LocalDevice)
-                .width('100%')
-            }
-          }.width('100%')
-        }
-        .constraintSize({ maxHeight: '55%' })
-        .scrollBar(BarState.Off)
-
-        Row({ space: 10 }) {
-          if (this.isDownloadable()) {
-            Button(this.busyDownloadId === this.app.id ? '下载中…' : '下载并解析', { type: ButtonType.Capsule })
-              .layoutWeight(1)
-              .height(44)
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .enabled(this.busyDownloadId.length === 0 && !this.busyOnDeviceInstall)
-              .backgroundColor($r('app.color.bg_surface'))
-              .fontColor($r('app.color.text_primary'))
-              .onClick(() => { this.onDownloadAndInspect(this.app); })
-          }
-          Button(!this.isDownloadable()
-            ? ((this.app.downloadUrl || '').startsWith('file://') ? '仅支持电脑端本地安装' : '示例模板 · 暂未配置源')
-            : (this.busyDownloadId === this.app.id ? '下载中…' : (this.app.hasUpdate ? '立即更新' : ((this.app.installedVersion && this.app.installedVersion.length > 0) ? '重新签名并安装' : '下载并安装'))), { type: ButtonType.Capsule })
-            .layoutWeight(1.2)
-            .height(44)
-            .fontSize(14)
-            .fontWeight(FontWeight.Bold)
-            .enabled(this.isDownloadable() && this.busyDownloadId.length === 0 && !this.busyOnDeviceInstall)
-            .backgroundColor(this.isDownloadable() ? $r('app.color.brand') : $r('app.color.bg_surface'))
-            .fontColor(this.isDownloadable() ? '#FFFFFF' : $r('app.color.text_muted'))
-            .onClick(() => { this.onTriggerInstall(this.app); })
-        }.width('100%').margin({ top: 4 })
-      }
-      .width('100%')
-      .constraintSize({ maxWidth: 600 })
-      .padding({ left: 18, right: 18, top: 10, bottom: 26 })
-      .borderRadius({ topLeft: 28, topRight: 28 })
-      .backgroundColor($r('app.color.bg_card'))
-      .onClick(() => {})
-    }
-    .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor('rgba(15, 23, 42, 0.45)')
-  }
-}
 @Component
 export struct HdcdProbeModal {
   @Prop hdcdOnline: boolean = false;
@@ -166,9 +49,10 @@ export struct HdcdProbeModal {
           .borderRadius(999)
           .backgroundColor(this.hdcdOnline ? $r('app.color.success_soft') : $r('app.color.warn_soft'))
           Blank()
-          Button('关闭', { type: ButtonType.Capsule })
+          Button('关闭', { type: ButtonType.Normal })
             .fontSize(12)
             .height(28)
+            .borderRadius(8)
             .enabled(!this.busyDiscoverHdcd)
             .backgroundColor($r('app.color.bg_surface'))
             .fontColor($r('app.color.text_primary'))
@@ -253,9 +137,10 @@ export struct HdcdProbeModal {
               }.alignItems(HorizontalAlign.Start).width('100%')
             }
 
-            Button(this.busyDiscoverHdcd ? '正在自动探测本机无线调试…' : '自动发现并连接本机无线调试', { type: ButtonType.Capsule })
+            Button(this.busyDiscoverHdcd ? '正在自动探测本机无线调试…' : '自动发现并连接本机无线调试', { type: ButtonType.Normal })
               .width('100%')
               .height(44)
+              .borderRadius(10)
               .fontSize(14)
               .fontWeight(FontWeight.Bold)
               .enabled(!this.busyDiscoverHdcd)
@@ -277,16 +162,18 @@ export struct HdcdProbeModal {
             if (this.showTroubleshoot || (!this.hdcdOnline && this.scanHint.includes('未探测'))) {
               Column({ space: 10 }) {
                 Row({ space: 8 }) {
-                  Button('系统信息（关于本机）', { type: ButtonType.Capsule })
+                  Button('系统信息（关于本机）', { type: ButtonType.Normal })
                     .layoutWeight(1)
                     .height(38)
+                    .borderRadius(10)
                     .fontSize(12)
                     .backgroundColor($r('app.color.bg_surface'))
                     .fontColor($r('app.color.text_primary'))
                     .onClick(() => { this.onOpenSystemAbout(); })
-                  Button('直达开发者选项', { type: ButtonType.Capsule })
+                  Button('直达开发者选项', { type: ButtonType.Normal })
                     .layoutWeight(1)
                     .height(38)
+                    .borderRadius(10)
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .backgroundColor($r('app.color.brand_soft'))
@@ -310,7 +197,7 @@ export struct HdcdProbeModal {
                     .width(88)
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
-                    .borderRadius(12)
+                    .borderRadius(10)
                     .backgroundColor($r('app.color.brand_soft'))
                     .fontColor($r('app.color.brand'))
                     .onClick(() => { this.onHandshakeAndSave(); })
@@ -341,54 +228,140 @@ export struct HdcdProbeModal {
 export struct RepoManagerModal {
   @Prop repos: RepoItem[] = [];
   @Prop repoRefreshing: boolean = false;
+  @Prop refreshingRepoId: string = '';
+  @Prop repoSyncNotice: string = '';
+  @Prop repoSyncFailed: boolean = false;
   @Link newRepoName: string;
   @Link newRepoUrl: string;
+  onRefreshAllRepos: () => void = () => {};
+  onRefreshSingleRepo: (repo: RepoItem) => void = () => {};
   onRemoveRepo: (repo: RepoItem) => void = () => {};
   onImportLocalJson: () => void = () => {};
   onAddAndFetch: () => void = () => {};
   onClose: () => void = () => {};
 
+  private formatSyncTime(ts?: number): string {
+    if (!ts || ts <= 0) return '';
+    const d = new Date(ts);
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   build() {
     Column() {
-      Blank().onClick(() => { this.onClose(); })
+      Blank().onClick(() => {
+        if (!this.repoRefreshing) this.onClose();
+      })
 
       Column({ space: 12 }) {
         Row().width(38).height(4).borderRadius(2).backgroundColor($r('app.color.bg_surface'))
 
-        Row() {
-          Text('软件源')
+        Row({ space: 8 }) {
+          Text('软件源配置')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
           Blank()
-          Button('导入 .json', { type: ButtonType.Capsule })
+          Button(this.repoRefreshing && this.refreshingRepoId === '__all__' ? '更新中…' : '更新全部', { type: ButtonType.Normal })
             .fontSize(12)
+            .fontWeight(FontWeight.Medium)
             .height(30)
+            .borderRadius(8)
+            .padding({ left: 10, right: 10 })
             .backgroundColor($r('app.color.brand_soft'))
             .fontColor($r('app.color.brand'))
             .enabled(!this.repoRefreshing)
+            .onClick(() => { this.onRefreshAllRepos(); })
+          Button('导入 .json', { type: ButtonType.Normal })
+            .fontSize(12)
+            .height(30)
+            .borderRadius(8)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor($r('app.color.bg_surface'))
+            .fontColor($r('app.color.text_primary'))
+            .enabled(!this.repoRefreshing)
             .onClick(() => { this.onImportLocalJson(); })
-        }.width('100%')
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        if (this.repoSyncNotice.length > 0 || this.repoRefreshing) {
+          Row({ space: 8 }) {
+            if (this.repoRefreshing) {
+              LoadingProgress().width(16).height(16).color($r('app.color.brand'))
+            }
+            Text(this.repoSyncNotice || '正在更新软件源…')
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.repoSyncFailed ? $r('app.color.warn') : $r('app.color.text_secondary'))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .borderRadius(10)
+          .backgroundColor(this.repoSyncFailed ? $r('app.color.warn_soft') : $r('app.color.brand_soft'))
+        }
 
         Scroll() {
           Column({ space: 10 }) {
             ForEach(this.repos, (r: RepoItem) => {
               Row({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text(`${r.name} · ${r.appCount || 0} 个应用`).fontSize(13.5).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-                  Text(r.builtin ? '内置目录 · GitHub 稳定版' : r.url).fontSize(11.5).fontColor($r('app.color.text_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                if (!r.builtin) {
-                  Button('移除', { type: ButtonType.Capsule })
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(r.name)
+                      .fontSize(13.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor($r('app.color.text_primary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    Text(r.builtin ? '官方源' : '自定义')
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(r.builtin ? $r('app.color.brand') : $r('app.color.text_secondary'))
+                      .backgroundColor(r.builtin ? $r('app.color.brand_soft') : $r('app.color.bg_surface'))
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(6)
+                  }.width('100%').alignItems(VerticalAlign.Center)
+                  Text(`${r.appCount || 0} 个应用${this.formatSyncTime(r.lastSyncedAt) ? ` · 更新于 ${this.formatSyncTime(r.lastSyncedAt)}` : ''}`)
                     .fontSize(11.5)
-                    .height(40)
-                    .backgroundColor($r('app.color.danger_soft'))
-                    .fontColor($r('app.color.danger'))
+                    .fontColor($r('app.color.text_secondary'))
+                  Text(r.url)
+                    .fontSize(11)
+                    .fontColor($r('app.color.text_muted'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+
+                Row({ space: 6 }) {
+                  Button(this.repoRefreshing && this.refreshingRepoId === (r.id || r.url) ? '更新中' : '更新', { type: ButtonType.Normal })
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .height(34)
+                    .borderRadius(8)
+                    .padding({ left: 10, right: 10 })
+                    .backgroundColor($r('app.color.brand_soft'))
+                    .fontColor($r('app.color.brand'))
                     .enabled(!this.repoRefreshing)
-                    .onClick(() => { this.onRemoveRepo(r); })
+                    .onClick(() => { this.onRefreshSingleRepo(r); })
+                  if (!r.builtin) {
+                    Button('移除', { type: ButtonType.Normal })
+                      .fontSize(11.5)
+                      .height(34)
+                      .borderRadius(8)
+                      .padding({ left: 10, right: 10 })
+                      .backgroundColor($r('app.color.danger_soft'))
+                      .fontColor($r('app.color.danger'))
+                      .enabled(!this.repoRefreshing)
+                      .onClick(() => { this.onRemoveRepo(r); })
+                  }
                 }
-              }.width('100%').padding(12).backgroundColor($r('app.color.bg_page')).borderRadius(14)
-            })
+              }.width('100%').padding(12).backgroundColor($r('app.color.bg_page')).borderRadius(14).alignItems(VerticalAlign.Center)
+            }, (r: RepoItem) => `${r.id || r.url}_${r.appCount || 0}_${r.lastSyncedAt || 0}`)
+
+            Text('添加自定义源（更新失败时自动保留原有历史目录）')
+              .fontSize(11.5)
+              .fontColor($r('app.color.text_muted'))
+              .width('100%')
+              .padding({ top: 4 })
 
             TextInput({ text: this.newRepoName, placeholder: '软件源名称' })
               .height(42)
@@ -413,16 +386,19 @@ export struct RepoManagerModal {
         .scrollBar(BarState.Off)
 
         Row({ space: 10 }) {
-          Button('关闭', { type: ButtonType.Capsule })
+          Button('关闭', { type: ButtonType.Normal })
             .layoutWeight(1)
             .height(44)
+            .borderRadius(10)
             .fontSize(14)
+            .enabled(!this.repoRefreshing)
             .backgroundColor($r('app.color.bg_surface'))
             .fontColor($r('app.color.text_primary'))
             .onClick(() => { this.onClose(); })
-          Button(this.repoRefreshing ? '拉取中…' : '添加并拉取', { type: ButtonType.Capsule })
+          Button(this.repoRefreshing ? '拉取中…' : '添加并拉取', { type: ButtonType.Normal })
             .layoutWeight(1.5)
             .height(44)
+            .borderRadius(10)
             .fontSize(14)
             .fontWeight(FontWeight.Bold)
             .enabled(!this.repoRefreshing)
@@ -441,3 +417,4 @@ export struct RepoManagerModal {
     .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor('rgba(15, 23, 42, 0.45)')
   }
 }
+

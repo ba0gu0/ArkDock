@@ -1,9 +1,11 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { window } from '@kit.ArkUI';
 import { CoreBridge } from '../native/CoreBridge';
 import { HuksVault } from '../security/HuksVault';
 import { SyncPayload } from '../sync/SyncClient';
 import { ArkDockDb } from '../storage/ArkDockDb';
-import { checkStoreUpdates, refreshStoreCatalog, seedStoreCatalog } from '../store/StoreMaintenance';
+import { checkStoreUpdates, seedStoreCatalog } from '../store/StoreMaintenance';
 import { CacheManager } from '../local/CacheManager';
 import { HdcClient } from '../hdc/HdcClient';
 import { DevEcoOAuthService } from '../provision/DevEcoOAuthService';
@@ -80,6 +82,25 @@ export class IndexController {
         }
       } catch (err) {
         this.appendLog('info', `主题切换不支持当前环境: ${String(err)}`);
+      }
+    }
+    const isDark = pref === 'dark' || (pref === 'system' &&
+      ctx?.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+    AppStorage.setOrCreate('isDarkMode', isDark);
+    const mainWin = AppStorage.get<window.Window>('mainWindow');
+    if (mainWin) {
+      try {
+        mainWin.setWindowBackgroundColor(isDark ? '#0E1420' : '#F3F6FB');
+        if (deviceInfo.deviceType !== '2in1') {
+          mainWin.setWindowSystemBarProperties({
+            statusBarColor: '#00000000',
+            navigationBarColor: '#00000000',
+            statusBarContentColor: isDark ? '#F8FAFC' : '#0F172A',
+            navigationBarContentColor: isDark ? '#F8FAFC' : '#0F172A'
+          }).catch(() => {});
+        }
+      } catch {
+        // ignore if window not ready
       }
     }
     if (persist && ArkDockDb.isReady()) {
@@ -160,7 +181,7 @@ export class IndexController {
 
   setInstalledVersionMap(nextMap: Map<string, string>): void {
     this.scanSequence++;
-    if (!this.ui.repoRefreshing && this.ui.apps.some((a: StoreApp) =>
+    if (!this.ui.busyStoreCheck && !this.ui.repoRefreshing && this.ui.apps.some((a: StoreApp) =>
       (a.installedVersion || '') !== (nextMap.get(a.bundleName) || ''))) this.ui.storeNotice = '';
     this.installedVersionMap = nextMap;
     this.syncInstalledVersionsToStore();
@@ -197,7 +218,7 @@ export class IndexController {
       return;
     }
     if (this.scanSequence === 0) this.installedVersionMap = snap.installedVersionMap;
-    if (!this.ui.repoRefreshing) this.ui.storeNotice = '';
+    if (!this.ui.busyStoreCheck && !this.ui.repoRefreshing) this.ui.storeNotice = '';
     if (snap.repos) {
       this.ui.repos = snap.repos;
     }
@@ -433,44 +454,37 @@ export class IndexController {
   }
 
   async runStoreTask(scan?: () => Promise<void>): Promise<void> {
-    if (this.ui.repoRefreshing) return;
+    if (this.ui.busyStoreCheck || this.ui.repoRefreshing) return;
     if (!ArkDockDb.isReady()) {
       this.ui.storeNotice = '商店正在初始化，请稍后重试';
       return;
     }
-    if (this.ui.busyDownloadId || this.ui.busyOnDeviceInstall || this.ui.busyScanManaged) {
-      this.showToast('应用列表正在变更，请稍后再试');
+    if (this.ui.busyDownloadId || this.ui.busyOnDeviceInstall) {
+      this.showToast('正在下载或安装应用，请稍后');
       return;
     }
-    this.ui.repoRefreshing = true;
+    this.ui.busyStoreCheck = true;
     const progress = (message: string): void => { this.ui.storeNotice = message; };
     try {
-      let message: string;
-      if (scan) {
-        const prev = this.scanSequence;
+      const prev = this.scanSequence;
+      if (scan && this.ui.hdcdOnline) {
         progress('正在读取已安装版本…');
-        if (this.ui.hdcdOnline) await scan();
-        const snapshot = this.ui.apps;
-        const result = await checkStoreUpdates(applyInstalledVersionsToApps(snapshot, this.installedVersionMap), progress);
-        if (this.ui.apps !== snapshot) {
-          this.ui.storeNotice = '本机应用或软件源有变动，请重新检查';
-          return;
-        }
-        this.ui.apps = result.apps;
-        message = result.message;
-        if (this.scanSequence === prev && this.installedVersionMap.size) message += ' · 按记录';
-      } else {
-        progress('正在刷新软件源…');
-        message = await refreshStoreCatalog(progress);
-        await this.reloadStoreAndManagedFromDb();
+        await scan();
+      }
+      const snapshot = applyInstalledVersionsToApps(this.ui.apps, this.installedVersionMap);
+      const res = await checkStoreUpdates(snapshot, progress);
+      this.ui.apps = applyInstalledVersionsToApps(res.apps, this.installedVersionMap);
+      let message = res.message;
+      if (scan && this.scanSequence === prev && this.installedVersionMap.size) {
+        message += ' · 按记录';
       }
       const now = new Date();
       this.ui.storeNotice = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}  ${message}`;
       this.appendLog('info', message);
     } catch {
-      this.ui.storeNotice = scan ? '检查未完成，请稍后重试' : '刷新未完成，请稍后重试';
+      this.ui.storeNotice = '检查未完成，请稍后重试';
     } finally {
-      this.ui.repoRefreshing = false;
+      this.ui.busyStoreCheck = false;
     }
   }
 }

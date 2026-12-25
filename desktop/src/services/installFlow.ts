@@ -25,6 +25,23 @@ export const INSTALL_STAGE_NAMES = [
   "安装完成",
 ];
 
+const LAN_PUSH_STAGE_NAMES = [
+  "下载并准备安装包",
+  "准备局域网推送包",
+  "锁定局域网在线手机",
+  "推送至手机自签列表",
+  "已推送至手机端",
+];
+
+export function getOnlinePairedLanPeer(preferredUdid?: string) {
+  const peers = state.lanStatus?.peers || [];
+  if (preferredUdid) {
+    const exact = peers.find((p) => p.deviceUdid.toUpperCase() === preferredUdid.toUpperCase() && p.hasLanPairKey);
+    if (exact) return exact;
+  }
+  return peers.find((p) => p.hasLanPairKey) || null;
+}
+
 export async function loadAgcCloudData(silent = true): Promise<void> {
   if (!state.loggedIn || state.busyCerts) return;
   state.busyCerts = true;
@@ -155,13 +172,15 @@ export function renderInstallSheetHtml(): string {
   if (!task) return "";
   const isDone = task.status === "done";
   const isError = task.status === "error";
+  const isLanPush = task.connectKey.startsWith("LAN ");
+  const stageNames = isLanPush ? LAN_PUSH_STAGE_NAMES : INSTALL_STAGE_NAMES;
   const statusBadge = isDone
-    ? `<span class="pill pill-green">安装成功</span>`
+    ? `<span class="pill pill-green">${isLanPush ? "已推送到手机" : "安装成功"}</span>`
     : isError
-      ? `<span class="pill pill-red">安装中断</span>`
+      ? `<span class="pill pill-red">${isLanPush ? "推送中断" : "安装中断"}</span>`
       : `<span class="pill pill-blue">${task.pct}%</span>`;
 
-  const stepsHtml = INSTALL_STAGE_NAMES.map((label, idx) => {
+  const stepsHtml = stageNames.map((label, idx) => {
     const stepNo = idx + 1;
     let cls = "";
     let dot = String(stepNo);
@@ -194,6 +213,16 @@ export function renderInstallSheetHtml(): string {
         <div class="progress-fill ${isDone ? "done" : ""}" style="width:${Math.max(4, Math.min(100, task.pct))}%;${isError ? "background:var(--red);" : ""}"></div>
       </div>
 
+      ${!isDone && !isError && (task.transferPct !== undefined || task.transferSpeed || task.transferSize) ? `
+        <div class="mono" style="font-size:12px;color:var(--brand);font-weight:600;line-height:1.45;">
+          ${task.stageIndex === 1 ? "下载进度" : "传输进度"}：${[
+            task.transferPct !== undefined ? `${task.transferPct}%` : "",
+            task.transferSpeed || "",
+            task.transferSize || "",
+          ].filter(Boolean).map(escapeHtml).join(" · ")}
+        </div>
+      ` : ""}
+
       <div class="install-steps">${stepsHtml}</div>
 
       <div style="font-size:12px;color:${isError ? "var(--red)" : "var(--text-2)"};line-height:1.45;word-break:break-word;">
@@ -206,7 +235,7 @@ export function renderInstallSheetHtml(): string {
         </span>
         <div style="display:flex;align-items:center;gap:8px;">
           ${isError ? `<button class="btn btn-primary btn-sm" id="btnInstallErrAi">复制 AI 诊断包</button><button class="btn btn-secondary btn-sm" id="btnInstallErrExport">导出报告</button>` : ""}
-          ${isDone ? `<button class="btn btn-primary btn-sm" id="btnLaunchInstalledApp" ${state.busyLaunch ? "disabled" : ""}>${state.busyLaunch ? "启动中…" : "立即打开"}</button>` : ""}
+          ${isDone && !isLanPush ? `<button class="btn btn-primary btn-sm" id="btnLaunchInstalledApp" ${state.busyLaunch ? "disabled" : ""}>${state.busyLaunch ? "启动中…" : "立即打开"}</button>` : ""}
           <button class="btn btn-secondary btn-sm" id="btnCloseInstallSheet" ${!isDone && !isError ? "disabled" : ""}>关闭</button>
         </div>
       </div>
@@ -218,19 +247,23 @@ export async function executeInstallPipeline(spec: PendingInstallSpec): Promise<
   if (state.busyInstall) return null;
   state.busyInstall = true;
   const active = getActiveDevice();
+  const useLan = Boolean(spec.preferLanPush || !active?.connected);
+  const lanPeer = useLan ? getOnlinePairedLanPeer(spec.targetUdid) : null;
+  const resolvedUdid = spec.targetUdid || (useLan ? lanPeer?.deviceUdid : active?.udid) || active?.udid || "";
+  const initConnKey = useLan && lanPeer ? `LAN ${lanPeer.ip}` : (active?.connectKey || "");
   state.installTask = {
     bundleName: spec.bundleName,
     displayName: spec.displayName,
     stageIndex: 1,
     totalStages: 5,
-    stageLabel: INSTALL_STAGE_NAMES[0],
+    stageLabel: useLan && lanPeer ? LAN_PUSH_STAGE_NAMES[0] : INSTALL_STAGE_NAMES[0],
     detail: spec.remoteHapUrl ? "正在连接远端下载最新安装包…" : "正在准备安装包并校验本地缓存…",
     pct: 10,
     status: "running",
-    deviceUdid: active?.udid || "",
-    connectKey: active?.connectKey || "",
+    deviceUdid: resolvedUdid,
+    connectKey: initConnKey,
   };
-  setTaskStatus("安装中…", `${spec.displayName} (1/5)`, 15, false);
+  setTaskStatus(useLan && lanPeer ? "推送到手机中…" : "安装中…", `${spec.displayName} (1/5)`, 15, false);
   requestRender();
 
   try {
@@ -242,24 +275,30 @@ export async function executeInstallPipeline(spec: PendingInstallSpec): Promise<
       sizeMb: spec.sizeMb,
       localHapPath: spec.localHapPath,
       remoteHapUrl: spec.remoteHapUrl,
-      udid: active?.udid,
+      udid: resolvedUdid || undefined,
       keepOriginalBundle: spec.keepOriginalBundle,
-      useCache: state.useInstallCache,
+      useCache: spec.forceFreshDownload ? false : state.useInstallCache,
+      preferLanPush: spec.preferLanPush,
     });
+    const pushed = Boolean(res.pushedToPhone || !res.installedOnDevice);
     state.installTask = {
       bundleName: res.bundleName,
       displayName: res.displayName,
       stageIndex: 5,
       totalStages: 5,
-      stageLabel: INSTALL_STAGE_NAMES[4],
+      stageLabel: pushed ? LAN_PUSH_STAGE_NAMES[4] : INSTALL_STAGE_NAMES[4],
       detail: res.summary,
       pct: 100,
       status: "done",
       deviceUdid: res.deviceUdid,
       connectKey: res.connectKey,
     };
-    setTaskStatus("安装完成", `${res.displayName} → ${res.connectKey}`, 100, true);
-    showToast(`${res.displayName} 已安装到设备，可点击「立即打开」启动`);
+    setTaskStatus(pushed ? "已推送至手机" : "安装完成", `${res.displayName} → ${res.connectKey}`, 100, true);
+    showToast(
+      pushed
+        ? `${res.displayName} 已推送至手机端「本地自签」列表，请在手机弹窗中点击安装`
+        : `${res.displayName} 已安装到设备，可点击「立即打开」启动`
+    );
     const [managed, apps, cacheStats, localHist] = await Promise.all([
       listManagedApps(state.selectedUdid || undefined),
       loadDefaultSource(state.selectedUdid || undefined),
@@ -311,10 +350,24 @@ export async function triggerInstallCheck(pkg: string, opts?: Partial<PendingIns
     localHapPath: opts?.localHapPath,
     remoteHapUrl: opts?.remoteHapUrl || storeApp?.resolvedDownloadUrl || storeApp?.updateUrl,
     keepOriginalBundle: opts?.keepOriginalBundle ?? true,
+    targetUdid: opts?.targetUdid,
+    preferLanPush: opts?.preferLanPush,
+    forceFreshDownload: opts?.forceFreshDownload ?? Boolean(storeApp?.hasUpdate),
   };
 
+  const activeDev = getActiveDevice();
+  const lanFallback = !activeDev?.connected ? getOnlinePairedLanPeer(opts?.targetUdid) : null;
+  if (!activeDev?.connected && lanFallback) {
+    await executeInstallPipeline({
+      ...spec,
+      targetUdid: opts?.targetUdid || lanFallback.deviceUdid,
+      preferLanPush: true,
+    });
+    return;
+  }
+
   state.busyInstall = true;
-  const target = getActiveDevice()?.udid;
+  const target = activeDev?.udid;
   setTaskStatus("碰撞检查中…", pkg, 25, false);
   requestRender();
   try {

@@ -208,6 +208,69 @@ export class LanPairCrypto {
     );
   }
 
+  static async computeQrReconnectHmac(
+    lanPairKeyHex: string,
+    deviceUdid: string,
+    qrToken: string
+  ): Promise<string> {
+    const keyBytes = LanPairCrypto.hexToBytes(lanPairKeyHex);
+    if (!keyBytes || keyBytes.length !== 32) {
+      throw new Error('lanPairKey 长度无效');
+    }
+    return await LanPairCrypto.hmacSha256Hex(
+      keyBytes,
+      `ARKDOCK_QR_RECONNECT:${deviceUdid}:${qrToken}`
+    );
+  }
+
+  static async computeQrPcProofHmac(
+    lanPairKeyHex: string,
+    deviceUdid: string,
+    qrToken: string
+  ): Promise<string> {
+    const keyBytes = LanPairCrypto.hexToBytes(lanPairKeyHex);
+    if (!keyBytes || keyBytes.length !== 32) {
+      throw new Error('lanPairKey 长度无效');
+    }
+    return await LanPairCrypto.hmacSha256Hex(
+      keyBytes,
+      `ARKDOCK_QR_PC_OK:${deviceUdid}:${qrToken}`
+    );
+  }
+
+  static async computeHapPullHmac(
+    lanPairKeyHex: string,
+    deviceUdid: string,
+    transferId: string,
+    nonce: string
+  ): Promise<string> {
+    const keyBytes = LanPairCrypto.hexToBytes(lanPairKeyHex);
+    if (!keyBytes || keyBytes.length !== 32) {
+      throw new Error('lanPairKey 长度无效');
+    }
+    return await LanPairCrypto.hmacSha256Hex(
+      keyBytes,
+      `ARKDOCK_HAP_PULL:${deviceUdid}:${transferId}:${nonce}`
+    );
+  }
+
+  static async computeHapAckHmac(
+    lanPairKeyHex: string,
+    deviceUdid: string,
+    transferId: string,
+    nonce: string,
+    status: string
+  ): Promise<string> {
+    const keyBytes = LanPairCrypto.hexToBytes(lanPairKeyHex);
+    if (!keyBytes || keyBytes.length !== 32) {
+      throw new Error('lanPairKey 长度无效');
+    }
+    return await LanPairCrypto.hmacSha256Hex(
+      keyBytes,
+      `ARKDOCK_HAP_ACK:${deviceUdid}:${transferId}:${nonce}:${status}`
+    );
+  }
+
   static async openEncryptedEnvelope(
     lanPairKeyHex: string,
     sessionNonce: string,

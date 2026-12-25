@@ -80,13 +80,19 @@ fn pick_file_native(title: &str, extensions: Option<Vec<String>>) -> Result<Opti
     let clean_exts: Vec<String> = extensions
         .unwrap_or_default()
         .into_iter()
-        .map(|e| e.trim().trim_start_matches('.').to_string())
+        .map(|e| {
+            e.trim()
+                .trim_start_matches('.')
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect::<String>()
+        })
         .filter(|e| !e.is_empty())
         .collect();
 
     #[cfg(target_os = "macos")]
     {
-        let prompt = title.replace('"', "\\\"");
+        let prompt = title.replace('\\', "\\\\").replace('"', "\\\"");
         let type_clause = if clean_exts.is_empty() {
             String::new()
         } else {
@@ -277,4 +283,17 @@ pub async fn export_diagnostic_report(content: String) -> Result<String, String>
     })
     .await
     .map_err(|e| format!("导出诊断报告线程异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err("仅支持打开 http/https 外部链接".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || open_dir_in_os(&trimmed))
+        .await
+        .map_err(|e| format!("打开系统浏览器失败: {e}"))?
 }

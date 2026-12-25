@@ -14,6 +14,137 @@ import { requestRender, state } from "../state";
 import { setTaskStatus, showToast } from "../ui/widgets";
 import { syncCurrentDeviceAppsAndRefresh } from "./installFlow";
 
+let lanPinInitInFlight = false;
+
+export async function initiateLanPinPair(params: {
+  peerIp: string;
+  peerPort: number;
+  deviceUdid: string;
+  model: string;
+  autoFromQr?: boolean;
+}): Promise<void> {
+  if (state.busyBootstrap || state.lanPinPair?.busy || lanPinInitInFlight) return;
+  const { peerIp, peerPort, deviceUdid, model, autoFromQr } = params;
+  if (!peerIp || !deviceUdid) return;
+  lanPinInitInFlight = true;
+  state.showQrModal = false;
+  setTaskStatus("请求手机生成 6 位配对码…", `${peerIp}:${peerPort}`, 25, false);
+  requestRender();
+  try {
+    const init = await startLanPinPair({ peerIp, peerPort, deviceUdid });
+    state.lanPinPair = {
+      peerIp,
+      peerPort,
+      deviceUdid,
+      model: model || "HarmonyOS Device",
+      sessionId: init.sessionId,
+      phonePubHex: init.phonePubHex,
+      saltHex: init.saltHex,
+      expiresAt: init.expiresAt,
+      pinInput: "",
+      busy: false,
+    };
+    setTaskStatus("等待输入手机 6 位配对码", model || "HarmonyOS Device", 50, false);
+    showToast("手机屏幕已显示 6 位配对码，请在 60 秒内输入完成安全配对");
+  } catch (e) {
+    showToast(autoFromQr ? `已扫码发现设备，但自动发起配对失败：${String(e)}` : `发起局域网配对失败：${String(e)}`);
+  } finally {
+    lanPinInitInFlight = false;
+    requestRender();
+  }
+}
+
+export function bindLanPinModalEvents(): void {
+  const pinCells = Array.from(document.querySelectorAll<HTMLInputElement>("#lanPinCells .pin-cell"));
+  if (pinCells.length === 6 && state.lanPinPair) {
+    const syncCellsToState = () => {
+      if (state.lanPinPair) {
+        state.lanPinPair.pinInput = pinCells.map((el) => el.value.replace(/\D/g, "").slice(0, 1)).join("");
+      }
+    };
+    pinCells.forEach((cell, idx) => {
+      cell.oninput = () => {
+        const clean = cell.value.replace(/\D/g, "");
+        cell.value = clean.slice(0, 1);
+        syncCellsToState();
+        if (cell.value && idx < 5) pinCells[idx + 1]?.focus();
+      };
+      cell.onkeydown = (ev) => {
+        if (ev.key === "Backspace" && !cell.value && idx > 0) {
+          pinCells[idx - 1]?.focus();
+        } else if (ev.key === "Enter") {
+          (document.getElementById("btnConfirmLanPin") as HTMLButtonElement | null)?.click();
+        }
+      };
+      cell.onpaste = (ev) => {
+        const pasted = (ev.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, 6);
+        if (!pasted) return;
+        ev.preventDefault();
+        pasted.split("").forEach((ch, i) => {
+          if (pinCells[i]) pinCells[i].value = ch;
+        });
+        syncCellsToState();
+        pinCells[Math.min(5, pasted.length)]?.focus();
+      };
+    });
+    const activeEl = document.activeElement;
+    if (!(activeEl instanceof HTMLElement && activeEl.closest("#lanPinBackdrop")) && !state.lanPinPair.busy) {
+      const firstEmpty = pinCells.find((el) => !el.value) || pinCells[0];
+      firstEmpty?.focus({ preventScroll: true });
+    }
+  }
+
+  const closePin = () => {
+    if (state.lanPinPair?.busy) return;
+    state.lanPinPair = null;
+    requestRender();
+  };
+  const backdrop = document.getElementById("lanPinBackdrop");
+  backdrop?.addEventListener("click", (e) => { if (e.target === backdrop) closePin(); });
+  const btnCancelPin = document.getElementById("btnCancelLanPin");
+  if (btnCancelPin) btnCancelPin.onclick = closePin;
+  const btnClosePin = document.getElementById("btnCloseLanPin");
+  if (btnClosePin) btnClosePin.onclick = closePin;
+
+  const btnConfirmPin = document.getElementById("btnConfirmLanPin");
+  if (btnConfirmPin) {
+    btnConfirmPin.onclick = async () => {
+      const sess = state.lanPinPair;
+      if (!sess || sess.busy) return;
+      const pin6 = sess.pinInput.trim();
+      if (!/^\d{6}$/.test(pin6)) {
+        showToast("请输入完整的 6 位数字配对码");
+        return;
+      }
+      sess.busy = true;
+      setTaskStatus("正在 ECDH 协商并验证 6 位码…", sess.model, 70, false);
+      requestRender();
+      try {
+        const res = await confirmLanPinPair({
+          peerIp: sess.peerIp,
+          peerPort: sess.peerPort,
+          deviceUdid: sess.deviceUdid,
+          model: sess.model,
+          sessionId: sess.sessionId,
+          phonePubHex: sess.phonePubHex,
+          saltHex: sess.saltHex,
+          pin6,
+        });
+        state.lanPinPair = null;
+        const [nextLan, known] = await Promise.all([scanLanPeers(), listKnownDevices()]);
+        state.lanStatus = nextLan;
+        state.knownDevices = known;
+        setTaskStatus("局域网安全配对完成", sess.model, 100, true);
+        showToast(res.message || "安全配对成功，现在可通过局域网免线加密同步");
+      } catch (e) {
+        if (state.lanPinPair) state.lanPinPair.busy = false;
+        showToast(`6 位码配对失败：${String(e)}`);
+      }
+      requestRender();
+    };
+  }
+}
+
 export async function doWirelessConnect(addr: string): Promise<void> {
   const trimmed = addr.trim();
   if (!trimmed) {
@@ -157,120 +288,14 @@ export function bindWirelessAndLanEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-lan-pair-ip]").forEach((btn) => {
     btn.onclick = async () => {
-      if (state.busyBootstrap || state.lanPinPair?.busy) return;
-      const peerIp = btn.dataset.lanPairIp || "";
-      const peerPort = Number(btn.dataset.lanPairPort || "18997");
-      const deviceUdid = btn.dataset.lanPairUdid || "";
-      const model = btn.dataset.lanPairModel || "HarmonyOS Device";
-      if (!peerIp || !deviceUdid) return;
-      setTaskStatus("请求手机生成 6 位配对码…", `${peerIp}:${peerPort}`, 25, false);
-      try {
-        const init = await startLanPinPair({ peerIp, peerPort, deviceUdid });
-        state.lanPinPair = {
-          peerIp,
-          peerPort,
-          deviceUdid,
-          model,
-          sessionId: init.sessionId,
-          phonePubHex: init.phonePubHex,
-          saltHex: init.saltHex,
-          expiresAt: init.expiresAt,
-          pinInput: "",
-          busy: false,
-        };
-        setTaskStatus("等待输入手机 6 位配对码", model, 50, false);
-        showToast("手机屏幕已显示 6 位配对码，请在 60 秒内输入完成安全配对");
-      } catch (e) {
-        showToast(`发起局域网配对失败：${String(e)}`);
-      }
-      requestRender();
+      await initiateLanPinPair({
+        peerIp: btn.dataset.lanPairIp || "",
+        peerPort: Number(btn.dataset.lanPairPort || "18997"),
+        deviceUdid: btn.dataset.lanPairUdid || "",
+        model: btn.dataset.lanPairModel || "HarmonyOS Device",
+      });
     };
   });
-
-  const pinCells = Array.from(document.querySelectorAll<HTMLInputElement>("#lanPinCells .pin-cell"));
-  if (pinCells.length === 6 && state.lanPinPair) {
-    const syncCellsToState = () => {
-      if (state.lanPinPair) {
-        state.lanPinPair.pinInput = pinCells.map((el) => el.value.replace(/\D/g, "").slice(0, 1)).join("");
-      }
-    };
-    pinCells.forEach((cell, idx) => {
-      cell.oninput = () => {
-        const clean = cell.value.replace(/\D/g, "");
-        cell.value = clean.slice(0, 1);
-        syncCellsToState();
-        if (cell.value && idx < 5) pinCells[idx + 1]?.focus();
-      };
-      cell.onkeydown = (ev) => {
-        if (ev.key === "Backspace" && !cell.value && idx > 0) {
-          pinCells[idx - 1]?.focus();
-        } else if (ev.key === "Enter") {
-          (document.getElementById("btnConfirmLanPin") as HTMLButtonElement | null)?.click();
-        }
-      };
-      cell.onpaste = (ev) => {
-        const pasted = (ev.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, 6);
-        if (!pasted) return;
-        ev.preventDefault();
-        pasted.split("").forEach((ch, i) => {
-          if (pinCells[i]) pinCells[i].value = ch;
-        });
-        syncCellsToState();
-        pinCells[Math.min(5, pasted.length)]?.focus();
-      };
-    });
-    const activeTag = document.activeElement?.tagName;
-    if (activeTag !== "INPUT" && activeTag !== "TEXTAREA" && !state.lanPinPair.busy) {
-      const firstEmpty = pinCells.find((el) => !el.value) || pinCells[0];
-      firstEmpty?.focus({ preventScroll: true });
-    }
-  }
-
-  const btnCancelPin = document.getElementById("btnCancelLanPin");
-  if (btnCancelPin) {
-    btnCancelPin.onclick = () => {
-      state.lanPinPair = null;
-      requestRender();
-    };
-  }
-
-  const btnConfirmPin = document.getElementById("btnConfirmLanPin");
-  if (btnConfirmPin) {
-    btnConfirmPin.onclick = async () => {
-      const sess = state.lanPinPair;
-      if (!sess || sess.busy) return;
-      const pin6 = sess.pinInput.trim();
-      if (!/^\d{6}$/.test(pin6)) {
-        showToast("请输入完整的 6 位数字配对码");
-        return;
-      }
-      sess.busy = true;
-      setTaskStatus("正在 ECDH 协商并验证 6 位码…", sess.model, 70, false);
-      requestRender();
-      try {
-        const res = await confirmLanPinPair({
-          peerIp: sess.peerIp,
-          peerPort: sess.peerPort,
-          deviceUdid: sess.deviceUdid,
-          model: sess.model,
-          sessionId: sess.sessionId,
-          phonePubHex: sess.phonePubHex,
-          saltHex: sess.saltHex,
-          pin6,
-        });
-        state.lanPinPair = null;
-        const [nextLan, known] = await Promise.all([scanLanPeers(), listKnownDevices()]);
-        state.lanStatus = nextLan;
-        state.knownDevices = known;
-        setTaskStatus("局域网安全配对完成", sess.model, 100, true);
-        showToast(res.message || "安全配对成功，现在可通过局域网免线加密同步");
-      } catch (e) {
-        if (state.lanPinPair) state.lanPinPair.busy = false;
-        showToast(`6 位码配对失败：${String(e)}`);
-      }
-      requestRender();
-    };
-  }
 
   document.querySelectorAll<HTMLButtonElement>("[data-lan-ip]").forEach((btn) => {
     btn.onclick = async () => {

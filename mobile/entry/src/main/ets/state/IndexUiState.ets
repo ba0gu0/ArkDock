@@ -1,5 +1,6 @@
 import { HapMetaResult } from '../native/CoreBridge';
 import { DbLocalSignRecord } from '../storage/ArkDockDb';
+import { IncomingHapGuide } from '../services/LanHapPullService';
 import {
   AgcDeviceItem,
   AppLogEntry,
@@ -49,7 +50,7 @@ export class IndexUiState {
   showConflictModal: boolean = false;
   showSignOutModal: boolean = false;
   showDeleteCertModal: boolean = false;
-  showSettingsModal: boolean = false;
+  activeSettingSheet: string = '';
   showLogModal: boolean = false;
   showXiaoyiDiagModal: boolean = false;
   showArksyncModal: boolean = false;
@@ -57,6 +58,15 @@ export class IndexUiState {
   showRenewSheet: boolean = false;
   showOnboarding: boolean = false;
   pendingDeleteCert: CertSlot | null = null;
+  incomingHap: IncomingHapGuide | null = null;
+  selfUpdateBusy: boolean = false;
+  selfUpdateState: string = 'idle';
+  selfUpdateLatest: string = '';
+  selfUpdateTag: string = '';
+  selfUpdateUrl: string = '';
+  selfUpdateSha256: string = '';
+  selfUpdateSize: string = '';
+  selfUpdateMessage: string = '';
 
   conflictBundle: string = '';
   conflictProvisionType: string = 'debug';
@@ -71,6 +81,10 @@ export class IndexUiState {
   lastInspectMeta: HapMetaResult | null = null;
   localSignHistory: Array<DbLocalSignRecord> = [];
   repoRefreshing: boolean = false;
+  busyStoreCheck: boolean = false;
+  refreshingRepoId: string = '';
+  repoSyncNotice: string = '';
+  repoSyncFailed: boolean = false;
   storeNotice: string = '';
   busyScanManaged: boolean = false;
   busyBatchRenew: boolean = false;
@@ -81,6 +95,9 @@ export class IndexUiState {
   busyDeviceRefresh: boolean = false;
   busyOnDeviceInstall: boolean = false;
   onDeviceStageText: string = '';
+  downloadPercent: number = -1;
+  downloadSpeedText: string = '';
+  downloadSizeText: string = '';
   installResultState: string = 'idle';
   installResultTitle: string = '';
   installResultAppName: string = '';
@@ -95,7 +112,12 @@ export class IndexUiState {
   installedBundles: Array<string> = [];
 
   repos: RepoItem[] = [
-    { id: 'official-arkdock', name: 'ArkDock 官方开源主源', url: 'local://repo/default-source.json', builtin: true }
+    {
+      id: 'official-arkdock',
+      name: 'ArkDock 官方开源主源',
+      url: 'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json',
+      builtin: true
+    }
   ];
   certs: CertSlot[] = [];
   agcDevices: AgcDeviceItem[] = [];

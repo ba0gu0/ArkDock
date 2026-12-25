@@ -1,4 +1,5 @@
 import type { DeviceInfo, SourceAppItem } from "../api";
+import { isIconFailed, isIconLoaded } from "../services/iconLoader";
 
 export function genPin6(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
@@ -94,4 +95,26 @@ export function escapeHtml(s: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+export function renderAppIconHtml(
+  app: { id: string; name: string; iconUrl?: string },
+  extraClass = "",
+  immediate = false
+): string {
+  const initials = escapeHtml((app.name || "?").slice(0, 2).toUpperCase());
+  const rawIcon = (app.iconUrl || "").trim();
+  const hasHttpIcon = /^https?:\/\//i.test(rawIcon) && !isIconFailed(rawIcon);
+  const cls = extraClass ? `app-monogram ${extraClass}` : "app-monogram";
+  let imgHtml = "";
+  if (hasHttpIcon) {
+    if (isIconLoaded(rawIcon)) {
+      imgHtml = `<img class="app-icon-img loaded" src="${escapeHtml(rawIcon)}" width="42" height="42" alt="" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" />`;
+    } else if (immediate) {
+      imgHtml = `<img class="app-icon-img" src="${escapeHtml(rawIcon)}" width="42" height="42" alt="" decoding="async" referrerpolicy="no-referrer" onload="this.classList.add('loaded')" onerror="this.remove()" />`;
+    } else {
+      imgHtml = `<img class="app-icon-img" data-icon-src="${escapeHtml(rawIcon)}" width="42" height="42" alt="" decoding="async" referrerpolicy="no-referrer" />`;
+    }
+  }
+  return `<div class="${cls}" style="background:${appIconGradient(app.id)}"><span class="app-monogram-label">${initials}</span>${imgHtml}</div>`;
 }

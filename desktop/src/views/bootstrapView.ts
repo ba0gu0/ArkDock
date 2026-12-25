@@ -1,10 +1,12 @@
 import { copyDiagnosticForAi, exportDiagnosticMarkdown } from "../services/diagnosticReport";
 import {
   detectDevices,
+  getBundledMobileInfo,
   listKnownDevices,
   listManagedApps,
   loadDefaultSource,
   startBootstrapSync,
+  syncLatestMobileHap,
   type DeviceInfo,
 } from "../api";
 import { t, type ResolvedLocale } from "../i18n";
@@ -15,7 +17,12 @@ import { requestRender, state } from "../state";
 import { setTaskStatus, showToast } from "../ui/widgets";
 import { escapeHtml } from "../utils/format";
 import { bindQrEvents, renderLanQrModal } from "./qrPairView";
-import { buildFusedDevices } from "../services/deviceInventory";
+import {
+  buildFusedDevices,
+  filterUnknownDiscoveredWireless,
+  type FusedDeviceItem,
+} from "../services/deviceInventory";
+import { executeInstallPipeline } from "../services/installFlow";
 import { renderFusedDeviceCard } from "./deviceCardView";
 
 function renderCommandStrip(loc: ResolvedLocale): string {
@@ -54,8 +61,8 @@ function lanStatus(loc: ResolvedLocale): string {
   </span>`;
 }
 
-function renderDiscoveredWirelessStrip(): string {
-  const newWireless = state.discoveredWireless.filter((d) => !d.alreadyConnected);
+function renderDiscoveredWirelessStrip(fused: FusedDeviceItem[]): string {
+  const newWireless = filterUnknownDiscoveredWireless(state.discoveredWireless, fused);
   if (newWireless.length === 0) return "";
   return `
     <section class="panel" style="padding:12px 16px;">
@@ -78,10 +85,9 @@ function renderDiscoveredWirelessStrip(): string {
 }
 
 function renderSyncPhaseBanner(loc: ResolvedLocale): string {
-  const confirm = state.syncPhase === "waiting_confirm";
-  if (!confirm && state.syncPhase !== "waiting_ack") return "";
-  return `<div class="sync-confirm-banner ${confirm ? "waiting-confirm" : "waiting-ack"}"
-    role="status">${t(loc, confirm ? "sync.wait" : "sync.sent")}</div>`;
+  if (state.syncPhase !== "waiting_confirm") return "";
+  return `<div class="sync-confirm-banner waiting-confirm"
+    role="status">${t(loc, "sync.wait")}</div>`;
 }
 
 let logsOpen = true;
@@ -146,7 +152,7 @@ export function renderBootstrapTab(
   return `
     ${renderCommandStrip(loc)}
     ${renderSyncPhaseBanner(loc)}
-    ${renderDiscoveredWirelessStrip()}
+    ${renderDiscoveredWirelessStrip(fused)}
     <section class="bootstrap-devices-panel">
       <div class="bootstrap-panel-head">
         <h2 class="panel-title">${t(loc, "sync.devices")}</h2>
@@ -168,6 +174,20 @@ export function renderBootstrapTab(
     ${renderLogs(loc)}
     ${renderLanQrModal(loc)}
   `;
+}
+
+async function refreshLatestMobileHapQuick(): Promise<void> {
+  try {
+    const res = await Promise.race([
+      syncLatestMobileHap(undefined, false),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+    ]);
+    if (res && (res.status === "updated" || res.status === "up_to_date")) {
+      state.bundledMobile = await getBundledMobileInfo();
+    }
+  } catch {
+    // 离线或远端不可达时无缝回退到本地内置/已缓存最新手机端 HAP
+  }
 }
 
 export async function runHdcSyncOrInstall(opts: {
@@ -261,12 +281,13 @@ export function bindBootstrapEvents(): void {
       const udid = btn.dataset.upgradeArkdock || "";
       const connectKey = btn.dataset.upgradeCk || undefined;
       if (!udid) return;
+      await refreshLatestMobileHapQuick();
       await runHdcSyncOrInstall({
         udid,
         connectKey,
         syncCredentials: false,
         forceInstallApp: true,
-        taskLabel: `升级 ArkDock v${state.bundledMobile.versionName || "2.0.0"}…`,
+        taskLabel: `更新手机端 ArkDock v${state.bundledMobile.versionName || "2.0.0"}…`,
       });
     };
   });
@@ -282,6 +303,23 @@ export function bindBootstrapEvents(): void {
         syncCredentials: false,
         forceInstallApp: false,
         taskLabel: "同步应用与软件源…",
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-push-arkdock-lan]").forEach((btn) => {
+    btn.onclick = async () => {
+      const udid = btn.dataset.pushArkdockLan || "";
+      if (!udid) return;
+      await refreshLatestMobileHapQuick();
+      await executeInstallPipeline({
+        bundleName: "dev.arkdock.app",
+        displayName: "方舟坞 ArkDock",
+        sourceType: "电脑端同步推送",
+        versionName: state.bundledMobile.versionName || "2.0.0",
+        keepOriginalBundle: true,
+        targetUdid: udid,
+        preferLanPush: true,
       });
     };
   });

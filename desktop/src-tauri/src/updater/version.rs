@@ -242,6 +242,11 @@ fn compare_pre_ident(a: &PreIdent, b: &PreIdent) -> std::cmp::Ordering {
     }
 }
 
+pub fn is_prerelease_version(v: &str) -> bool {
+    let parsed = parse_semver(v);
+    parsed.has_digits && !parsed.prerelease.is_empty()
+}
+
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let pa = parse_semver(a);
@@ -269,6 +274,19 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
             pa.prerelease.len().cmp(&pb.prerelease.len())
         }
     }
+}
+
+pub fn matches_expected_hap_version(hap_ver: &str, expected_ver: &str) -> bool {
+    if compare_versions(hap_ver, expected_ver) == std::cmp::Ordering::Equal {
+        return true;
+    }
+    let p_hap = parse_semver(hap_ver);
+    let p_exp = parse_semver(expected_ver);
+    if p_exp.has_digits && !p_exp.prerelease.is_empty() && p_hap.has_digits && p_hap.prerelease.is_empty() {
+        let max_len = p_hap.core.len().max(p_exp.core.len());
+        return (0..max_len).all(|i| p_hap.core.get(i).copied().unwrap_or(0) == p_exp.core.get(i).copied().unwrap_or(0));
+    }
+    false
 }
 
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
@@ -393,6 +411,20 @@ mod tests {
         assert!(is_newer_version("v0.2.0-alpha.1", "0.1.0"));
         assert!(is_newer_version("v0.1.1-beta.1", "0.1.0"));
         assert!(!is_newer_version("latest", "0.1.0"));
+
+        // v2.0.0-rc1 / rc.2 预发布号递进与正式版比较
+        assert!(is_prerelease_version("v2.0.0-rc1"));
+        assert!(is_prerelease_version("v2.0.0-rc.2"));
+        assert!(!is_prerelease_version("v2.0.0"));
+        assert!(!is_prerelease_version("2.3.3+12231739"));
+        assert!(is_newer_version("v2.0.0-rc2", "v2.0.0-rc1"));
+        assert!(is_newer_version("v2.0.0-rc.2", "v2.0.0-rc1"));
+        assert!(is_newer_version("v2.0.0-rc2", "2.0.0-rc.1"));
+        assert!(!is_newer_version("v2.0.0-rc1", "v2.0.0-rc.1"));
+        assert!(is_newer_version("v2.0.0-rc10", "v2.0.0-rc2"));
+        assert!(is_newer_version("v2.0.0", "v2.0.0-rc.2"));
+        assert!(!is_newer_version("v2.0.0-rc.2", "v2.0.0"));
+        assert!(is_newer_version("2.3.3+12231739", "2.3.0+12230027"));
     }
 
     #[test]
@@ -400,6 +432,14 @@ mod tests {
         assert_eq!(
             extract_semver_from_text("RokBot-v0.1.0-beta.1-unsigned.hap").as_deref(),
             Some("v0.1.0-beta.1")
+        );
+        assert_eq!(
+            extract_semver_from_text("ArkDock_v2.0.0-rc.2_unsigned.hap").as_deref(),
+            Some("v2.0.0-rc.2")
+        );
+        assert_eq!(
+            extract_semver_from_text("app-v2.0.0-rc1-ohos.hap").as_deref(),
+            Some("v2.0.0-rc1")
         );
         assert_eq!(
             extract_semver_from_text("dsh-go-1.8.2-ohos-unsigned.hap").as_deref(),

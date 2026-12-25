@@ -9,13 +9,17 @@ pub use history::{
 pub use session::{
     active_session_and_autosign_dir, decrypt_arksync_with_pin, export_arksync_with_pin,
     load_app_preferences, load_local_session, local_p12_path, repo_local_dir,
-    resolve_bundled_mobile_hap, resolve_core_cli, save_app_preferences, sign_out_local_session,
-    AppPreferences, LocalSessionSummary,
+    resolve_bundled_mobile_hap, resolve_core_cli, resolve_user_home_dir, save_app_preferences,
+    sign_out_local_session, AppPreferences, LocalSessionSummary,
 };
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const LEGACY_BUILTIN_REPO_URL: &str = "local://repo/default-source.json";
+pub const OFFICIAL_REMOTE_REPO_URL: &str =
+    "https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,22 +74,27 @@ pub fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn try_writable_data_dir(dir: PathBuf) -> Option<PathBuf> {
+    std::fs::create_dir_all(&dir).ok()?;
+    let probe = dir.join(".write_probe");
+    std::fs::write(&probe, b"ok").ok()?;
+    let _ = std::fs::remove_file(&probe);
+    Some(dir)
+}
+
 pub fn arkdock_data_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        let dir = PathBuf::from(home).join(".arkdock");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let probe = dir.join(".write_probe");
-            if std::fs::write(&probe, b"ok").is_ok() {
-                let _ = std::fs::remove_file(&probe);
-                return dir;
-            }
-        }
+    if let Some(home) = resolve_user_home_dir() {
+        if let Some(dir) = try_writable_data_dir(home.join(".arkdock")) { return dir; }
     }
-    let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join(".arkdock-local")
-        .join("runtime");
+    #[cfg(target_os = "windows")]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        if let Some(dir) = try_writable_data_dir(PathBuf::from(local).join("ArkDock")) { return dir; }
+    }
+    #[cfg(debug_assertions)]
+    if let Some(dir) = try_writable_data_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.arkdock-local/runtime")) {
+        return dir;
+    }
+    let fallback = std::env::temp_dir().join("arkdock");
     let _ = std::fs::create_dir_all(&fallback);
     fallback
 }
@@ -247,7 +256,7 @@ pub fn mark_device_bootstrapped(
 }
 
 pub fn load_repos() -> Vec<RepoSubscription> {
-    let list = crate::db::with_db(|conn| {
+    let mut list = crate::db::with_db(|conn| {
         conn.query_map(
             "SELECT name, url, apps, updated, builtin FROM repo_subscriptions ORDER BY builtin DESC, sort_order ASC",
             &[],
@@ -262,13 +271,23 @@ pub fn load_repos() -> Vec<RepoSubscription> {
     })
     .unwrap_or_default();
     if !list.is_empty() {
+        let mut migrated = false;
+        for repo in list.iter_mut() {
+            if repo.builtin && repo.url == LEGACY_BUILTIN_REPO_URL {
+                repo.url = OFFICIAL_REMOTE_REPO_URL.to_string();
+                migrated = true;
+            }
+        }
+        if migrated {
+            let _ = save_repos(&list);
+        }
         return list;
     }
     let defaults = vec![RepoSubscription {
         name: "ArkDock 官方开源主源".to_string(),
-        url: "local://repo/default-source.json".to_string(),
-        apps: 6,
-        updated: "内置默认".to_string(),
+        url: OFFICIAL_REMOTE_REPO_URL.to_string(),
+        apps: 65,
+        updated: "官方远程源".to_string(),
         builtin: true,
     }];
     let _ = save_repos(&defaults);

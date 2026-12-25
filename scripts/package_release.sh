@@ -40,6 +40,7 @@ echo "Mobile HAP SHA-256: $(cat "${MOBILE_HAP_DST}.sha256")"
 
 echo "=== [3/4] 构建桌面端 macOS 正式包 (.app + .dmg) ==="
 bash scripts/prepare_hdc.sh
+export RUSTFLAGS="--remap-path-prefix=${HOME}=/build${RUSTFLAGS:+ ${RUSTFLAGS}}"
 if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   (cd desktop && bun run tauri build --config src-tauri/tauri.portable.json --config '{"bundle":{"createUpdaterArtifacts":true}}')
 else
@@ -81,6 +82,8 @@ for bin in "${BINS[@]}"; do
     exit 1
   fi
 done
+
+python3 scripts/check_release_paths.py "${BINS[@]}"
 
 du -sh "$APP_BUNDLE" desktop/src-tauri/target/release/bundle/dmg/ArkDock_*.dmg
 echo "=== RELEASE PACKAGE & AUDIT PASSED ==="

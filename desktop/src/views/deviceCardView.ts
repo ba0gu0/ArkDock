@@ -4,37 +4,6 @@ import { deviceArtUrl, resolveDeviceArtId } from "../ui/deviceArt";
 import { t, type ResolvedLocale } from "../i18n";
 import { escapeHtml } from "../utils/format";
 
-function renderPinDrawer(item: FusedDeviceItem): string {
-  const activePin =
-    state.lanPinPair && state.lanPinPair.deviceUdid.toUpperCase() === item.udid.toUpperCase()
-      ? state.lanPinPair
-      : null;
-  if (!activePin) return "";
-  const digits = activePin.pinInput.padEnd(6, " ").slice(0, 6).split("");
-  return `
-    <div class="pin-drawer">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <span style="font-size:12px;font-weight:600;color:var(--text-1);">输入手机屏幕显示的 6 位配对码</span>
-        <span class="row-sub mono">60s 有效</span>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div class="pin-cells" id="lanPinCells">
-          ${digits
-            .map(
-              (ch, i) =>
-                `<input class="pin-cell" id="lanPinCell-${i}" data-pin-idx="${i}" maxlength="1" inputmode="numeric" value="${ch.trim()}" ${activePin.busy ? "disabled" : ""} />`
-            )
-            .join("")}
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-soft-teal btn-sm" id="btnConfirmLanPin" ${activePin.busy ? "disabled" : ""}>${activePin.busy ? "验证中…" : "验证配对"}</button>
-          <button class="btn btn-ghost btn-sm" id="btnCancelLanPin" ${activePin.busy ? "disabled" : ""}>取消</button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
 function deviceActions(item: FusedDeviceItem, isTarget: boolean, loc: ResolvedLocale): string {
   const bundledVer = state.bundledMobile.versionName || "2.0.0";
   const hasDebugChannel = item.usbOnline || item.wirelessOnline;
@@ -70,9 +39,28 @@ function deviceActions(item: FusedDeviceItem, isTarget: boolean, loc: ResolvedLo
         ${t(loc, "device.sync")}
       </button>`
     );
+    if (!item.hasUpgrade) {
+      actions.push(
+        `<button class="btn btn-secondary btn-sm"
+          data-upgrade-arkdock="${escapeHtml(item.udid)}"
+          data-upgrade-ck="${escapeHtml(item.connectKey || "")}"
+          ${state.busyBootstrap || state.busyInstall ? "disabled" : ""}>
+          ${loc === "en" ? "Update ArkDock" : "更新手机端"}
+        </button>`
+      );
+    }
   } else if (item.lanPeer && lanPaired) {
+    if (item.hasUpgrade) {
+      actions.push(
+        `<button class="btn btn-primary btn-sm"
+          data-push-arkdock-lan="${escapeHtml(item.udid)}"
+          ${state.busyBootstrap || state.busyInstall ? "disabled" : ""}>
+          ${loc === "en" ? `Push v${escapeHtml(bundledVer)}` : `推送升级 v${escapeHtml(bundledVer)}`}
+        </button>`
+      );
+    }
     actions.push(
-      `<button class="btn btn-primary btn-sm"
+      `<button class="btn ${item.hasUpgrade ? "btn-secondary" : "btn-primary"} btn-sm"
         data-lan-ip="${escapeHtml(item.lanPeer.ip)}"
         data-lan-port="${item.lanPeer.port}"
         data-lan-udid="${escapeHtml(item.udid)}"
@@ -80,6 +68,15 @@ function deviceActions(item: FusedDeviceItem, isTarget: boolean, loc: ResolvedLo
         ${t(loc, "device.syncLan")}
       </button>`
     );
+    if (!item.hasUpgrade) {
+      actions.push(
+        `<button class="btn btn-secondary btn-sm"
+          data-push-arkdock-lan="${escapeHtml(item.udid)}"
+          ${state.busyBootstrap || state.busyInstall ? "disabled" : ""}>
+          ${loc === "en" ? "Push ArkDock App" : "推送更新手机端"}
+        </button>`
+      );
+    }
   } else if (item.lanPeer && !lanPaired) {
     const busyPin = Boolean(state.lanPinPair?.busy);
     actions.push(
@@ -114,6 +111,7 @@ function deviceActions(item: FusedDeviceItem, isTarget: boolean, loc: ResolvedLo
     actions.push(
       `<button class="btn btn-soft-brand btn-sm"
         data-reconnect-addr="${escapeHtml(item.wirelessAddr)}"
+        title="${escapeHtml(item.wirelessAddr)}"
         ${state.busyWireless ? "disabled" : ""}>
         ${t(loc, "device.reconnect")}
       </button>`
@@ -200,7 +198,6 @@ export function renderFusedDeviceCard(
           ${item.bootstrapped ? `<span>${escapeHtml(status)}</span>` : ""}
           <span>${escapeHtml(deviceNote(item, loc))}</span>
         </div>
-        ${renderPinDrawer(item)}
         <div class="device-actions">
           ${actions}
           ${managed ? `<button class="btn btn-ghost btn-sm" data-tab="renew">

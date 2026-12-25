@@ -7,8 +7,10 @@ import type {
   InstallProgressEvent,
   LocalSignHistoryView,
   ManagedAppRecord,
+  RepoReadmeResult,
   RepoSubscription,
   SourceAppItem,
+  SourceSyncResponse,
   SyncDebugAppsResult,
   TrackedUpdateItem,
   UpdateProbeResult,
@@ -17,8 +19,8 @@ import type {
 let fallbackRepos: RepoSubscription[] = [
   {
     name: "ArkDock 官方开源主源",
-    url: "local://repo/default-source.json",
-    apps: 5,
+    url: "https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json",
+    apps: 65,
     updated: "刚刚",
     builtin: true,
   },
@@ -153,6 +155,31 @@ export async function refreshStoreSources(deviceUdid?: string): Promise<SourceAp
   });
 }
 
+export async function syncStoreSources(
+  repoUrl?: string,
+  deviceUdid?: string
+): Promise<SourceSyncResponse> {
+  return await callBackend<SourceSyncResponse>("sync_store_sources", {
+    repoUrl: repoUrl ?? null,
+    deviceUdid: deviceUdid ?? null,
+  });
+}
+
+export async function fetchRepoReadme(
+  repoOrUrl: string,
+  forceRefresh = false
+): Promise<RepoReadmeResult> {
+  return await callBackend<RepoReadmeResult>("fetch_repo_readme", { repoOrUrl, forceRefresh });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await callBackend<void>("open_external_url", { url });
+}
+
 export async function listManagedApps(deviceUdid?: string): Promise<ManagedAppRecord[]> {
   try {
     return await callBackend<ManagedAppRecord[]>("list_managed_apps", { deviceUdid });
@@ -265,6 +292,7 @@ export async function runAppInstallPipeline(params: {
   udid?: string;
   keepOriginalBundle: boolean;
   useCache?: boolean;
+  preferLanPush?: boolean;
 }): Promise<InstallPipelineResult> {
   return await callBackend<InstallPipelineResult>("run_app_install_pipeline", {
     bundleName: params.bundleName,
@@ -277,6 +305,7 @@ export async function runAppInstallPipeline(params: {
     udid: params.udid ?? null,
     keepOriginalBundle: params.keepOriginalBundle,
     useCache: params.useCache ?? true,
+    preferLanPush: params.preferLanPush ?? false,
   });
 }
 

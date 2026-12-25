@@ -1,9 +1,19 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fetchStableRelease, githubProject } from './StoreRelease';
+import { fetchUpdateManifest, isUpdateManifestUrl } from './UpdateManifest';
 import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { DbRepoRow, DbStoreAppRow } from '../storage/ArkDockDb';
+
+export const LEGACY_BUILTIN_REPO_URL = 'local://repo/default-source.json';
+export const OFFICIAL_REMOTE_REPO_URL =
+  'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json';
+
+export function isOfficialBuiltinRepoUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  return trimmed === OFFICIAL_REMOTE_REPO_URL || trimmed === LEGACY_BUILTIN_REPO_URL;
+}
 
 interface RawSourceApp {
   id?: string;
@@ -23,8 +33,15 @@ interface RawSourceApp {
   type?: string;
   description?: string;
   summary?: string;
+  iconUrl?: string;
+  icon?: string;
+  highlights?: Array<string>;
+  screenshots?: Array<string>;
   downloadUrl?: string;
   download_url?: string;
+  updateUrl?: string;
+  updateJsonUrl?: string;
+  updateManifestUrl?: string;
   sourceUrl?: string;
   hapUrl?: string;
   sourceType?: string;
@@ -36,6 +53,7 @@ interface RawSourceJson {
   schemaVersion?: number;
   name?: string;
   repoName?: string;
+  updatedAt?: number;
   categories?: Array<string>;
   apps?: Array<RawSourceApp>;
 }
@@ -45,6 +63,8 @@ export interface RepoFetchResult {
   repoName: string;
   apps: Array<DbStoreAppRow>;
   error: string;
+  catalogUpdatedAt?: number;
+  fromRemote?: boolean;
 }
 
 export interface HapDownloadResult {
@@ -52,6 +72,28 @@ export interface HapDownloadResult {
   localPath: string;
   bytes: number;
   error: string;
+}
+
+export interface HapDownloadProgress {
+  receivedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBytesPerSec: number;
+}
+
+export function formatDownloadSpeed(bytesPerSec: number): string {
+  if (bytesPerSec <= 0) return '0 KB/s';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${Math.round(bytesPerSec / 1024)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+export function formatDownloadSize(receivedBytes: number, totalBytes: number): string {
+  const recvMb = (receivedBytes / (1024 * 1024)).toFixed(1);
+  if (totalBytes > 0) {
+    return `${recvMb} / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${recvMb} MB`;
 }
 
 export interface GitHubHapResolveResult {
@@ -100,20 +142,41 @@ function extractRawCategory(item: RawSourceApp): string {
  * - L3: 直链 .hap URL
  */
 export class SourceUpdater {
-  static async fetchRepo(repo: DbRepoRow): Promise<RepoFetchResult> {
+  static async fetchBundledOfficialRepo(repo: DbRepoRow): Promise<RepoFetchResult> {
+    try {
+      const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+      if (!ctx) throw new Error('context');
+      const data = await ctx.resourceManager.getRawFileContent('default-source.json');
+      const res = SourceUpdater.parseArkDockJsonText(repo.id, util.TextDecoder.create('utf-8').decodeToString(data), repo.name);
+      res.fromRemote = false;
+      return res;
+    } catch {
+      return { ok: false, repoName: repo.name, apps: [], error: '无法读取内置软件源' };
+    }
+  }
+
+  static async fetchRepo(repo: DbRepoRow, allowBundledFallback: boolean = false): Promise<RepoFetchResult> {
     const url = repo.url.trim();
     if (!url) {
       return { ok: false, repoName: repo.name, apps: [], error: '软件源 URL 为空' };
     }
-    if (url === 'local://repo/default-source.json') {
-      try {
-        const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
-        if (!ctx) throw new Error('context');
-        const data = await ctx.resourceManager.getRawFileContent('default-source.json');
-        return SourceUpdater.parseArkDockJsonText(repo.id, util.TextDecoder.create('utf-8').decodeToString(data), repo.name);
-      } catch {
-        return { ok: false, repoName: repo.name, apps: [], error: '无法读取内置软件源' };
+    if (isOfficialBuiltinRepoUrl(url)) {
+      if (url === OFFICIAL_REMOTE_REPO_URL) {
+        const remote = await SourceUpdater.fetchArkDockJson(repo.id, url, repo.name);
+        if (remote.ok && remote.apps.length > 0) {
+          return remote;
+        }
+        if (!allowBundledFallback) {
+          return {
+            ok: false,
+            repoName: repo.name,
+            apps: [],
+            error: remote.error || '官方软件源加载失败',
+            fromRemote: true
+          };
+        }
       }
+      return await SourceUpdater.fetchBundledOfficialRepo(repo);
     }
     if (url.startsWith('file://') && repo.repoType === 'local_json') {
       return SourceUpdater.parseLocalJsonFile(repo.id, url.slice('file://'.length), repo.name);
@@ -155,8 +218,8 @@ export class SourceUpdater {
       if (!raw || !Array.isArray(raw.apps) || (raw.schemaVersion !== undefined &&
         raw.schemaVersion !== 1 && raw.schemaVersion !== 2)) throw new Error('软件源格式不正确');
       const rawApps = raw.apps;
-      if (rawApps.length === 0 && (!raw.schemaVersion || !(raw.repoName || raw.name))) {
-        throw new Error('空目录缺少软件源标识');
+      if (rawApps.length === 0) {
+        throw new Error('软件源返回空应用列表');
       }
       const seen = new Set<string>();
       const apps: Array<DbStoreAppRow> = [];
@@ -169,12 +232,24 @@ export class SourceUpdater {
         const id = (item.id || bn).trim();
         if (!id || seen.has(id)) throw new Error('应用标识为空或重复');
         seen.add(id);
-        const resolvedDl = (item.downloadUrl || item.download_url || item.hapUrl || item.sourceUrl || '').trim();
+        const resolvedDl = (item.updateJsonUrl || item.updateManifestUrl || item.updateUrl ||
+          item.downloadUrl || item.download_url || item.hapUrl || item.sourceUrl || '').trim();
         const version = (item.versionName || item.version || 'latest').trim();
         const size = typeof item.size === 'number' ? formatSizeMb(item.size) : item.size;
         const computedSize = item.sizeLabel ?? size ?? (item.sizeBytes ? formatSizeMb(item.sizeBytes) : '--');
         if (typeof computedSize !== 'string' || typeof (item.summary ?? item.description ?? '') !== 'string' ||
           typeof (item.sourceType ?? '') !== 'string' || !version) throw new Error('软件源字段类型不正确');
+        const inferredSourceType = isUpdateManifestUrl(resolvedDl)
+          ? 'update_json'
+          : (resolvedDl.includes('github.com') ? 'github_release' : 'arkdock');
+        const rawIcon = (item.iconUrl ?? item.icon ?? '').trim();
+        const iconUrl = /^https?:\/\//i.test(rawIcon) ? rawIcon : '';
+        const highlights = Array.isArray(item.highlights)
+          ? item.highlights.filter((s: string) => typeof s === 'string' && s.trim().length > 0).map((s: string) => s.trim()).slice(0, 6)
+          : [];
+        const screenshots = Array.isArray(item.screenshots)
+          ? item.screenshots.filter((u: string) => typeof u === 'string' && /^https?:\/\//i.test(u.trim())).map((u: string) => u.trim()).slice(0, 4)
+          : [];
         apps.push({
           id,
           repoId,
@@ -184,16 +259,23 @@ export class SourceUpdater {
           sizeLabel: computedSize,
           category: extractRawCategory(item),
           description: item.summary ?? item.description ?? '',
+          iconUrl,
+          highlightsJson: highlights.length > 0 ? JSON.stringify(highlights) : '',
+          screenshotsJson: screenshots.length > 0 ? JSON.stringify(screenshots) : '',
           downloadUrl: resolvedDl,
-          sourceType: item.sourceType ?? (resolvedDl.includes('github.com') ? 'github_release' : 'arkdock'),
-          updatedAt: now
+          sourceType: item.sourceType ?? inferredSourceType,
+          updatedAt: now - i
         });
       }
+      const catalogUpdatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
+        ? Math.floor(raw.updatedAt)
+        : 0;
       return {
         ok: true,
         repoName: raw.repoName ?? raw.name ?? fallbackName,
         apps,
-        error: ''
+        error: '',
+        catalogUpdatedAt
       };
     } catch (e) {
       return { ok: false, repoName: fallbackName, apps: [], error: String(e) };
@@ -214,7 +296,9 @@ export class SourceUpdater {
       if (resp.responseCode < 200 || resp.responseCode >= 300) {
         return { ok: false, repoName: fallbackName, apps: [], error: `HTTP ${resp.responseCode}` };
       }
-      return SourceUpdater.parseArkDockJsonText(repoId, String(resp.result ?? '{}'), fallbackName);
+      const parsed = SourceUpdater.parseArkDockJsonText(repoId, String(resp.result ?? '{}'), fallbackName);
+      parsed.fromRemote = true;
+      return parsed;
     } catch (e) {
       return { ok: false, repoName: fallbackName, apps: [], error: String(e) };
     } finally {
@@ -222,25 +306,67 @@ export class SourceUpdater {
     }
   }
 
-  static async resolveGitHubHapUrl(githubUrl: string): Promise<GitHubHapResolveResult> {
-    const result = await fetchStableRelease(githubProject(githubUrl));
+  static async resolveGitHubHapUrl(githubUrl: string, allowPrerelease: boolean = false): Promise<GitHubHapResolveResult> {
+    if (isUpdateManifestUrl(githubUrl)) {
+      const mRes = await fetchUpdateManifest(githubUrl, allowPrerelease);
+      return { ok: mRes.ok, version: mRes.version, downloadUrl: mRes.downloadUrl, error: mRes.error };
+    }
+    const result = await fetchStableRelease(githubProject(githubUrl), allowPrerelease);
     return { ok: result.ok, version: result.version, downloadUrl: result.downloadUrl, error: result.error };
   }
 
-  static async downloadHap(downloadUrl: string, destPath: string): Promise<HapDownloadResult> {
+  static async downloadHap(
+    downloadUrl: string,
+    destPath: string,
+    onProgress?: (progress: HapDownloadProgress) => void
+  ): Promise<HapDownloadResult> {
     if (!downloadUrl || (!downloadUrl.startsWith('http://') && !downloadUrl.startsWith('https://'))) {
       return { ok: false, localPath: '', bytes: 0, error: '无效的 HAP 下载链接' };
     }
     const client = http.createHttp();
     const tmpPath = `${destPath}.part`;
     let totalBytes = 0;
+    let expectedTotalBytes = 0;
     let file: fs.File | null = null;
+    const startedAt = Date.now();
+    let lastEmitAt = startedAt;
+    let lastEmitBytes = 0;
+    let smoothedSpeed = 0;
+    const emitProgress = (received: number, total: number, force: boolean): void => {
+      if (!onProgress) return;
+      const now = Date.now();
+      const dtMs = now - lastEmitAt;
+      if (!force && dtMs < 180) return;
+      if (dtMs > 0 && received >= lastEmitBytes) {
+        const instant = ((received - lastEmitBytes) * 1000) / dtMs;
+        smoothedSpeed = smoothedSpeed > 0 ? (smoothedSpeed * 0.65 + instant * 0.35) : instant;
+      } else if (force && now > startedAt && smoothedSpeed <= 0) {
+        smoothedSpeed = (received * 1000) / (now - startedAt);
+      }
+      lastEmitAt = now;
+      lastEmitBytes = received;
+      const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((received * 100) / total))) : -1;
+      onProgress({
+        receivedBytes: received,
+        totalBytes: total,
+        percent: pct,
+        speedBytesPerSec: smoothedSpeed
+      });
+    };
     try {
       file = fs.openSync(tmpPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      client.on('dataReceiveProgress', (info: http.DataReceiveProgressInfo) => {
+        if (info.totalSize > 0) {
+          expectedTotalBytes = info.totalSize;
+        }
+        const recv = Math.max(totalBytes, info.receiveSize);
+        emitProgress(recv, expectedTotalBytes, false);
+      });
       client.on('dataReceive', (chunk: ArrayBuffer) => {
         if (file && chunk.byteLength > 0) {
           fs.writeSync(file.fd, chunk);
           totalBytes += chunk.byteLength;
+          emitProgress(totalBytes, expectedTotalBytes, totalBytes === chunk.byteLength);
         }
       });
       const responseCode = await client.requestInStream(downloadUrl, {
@@ -257,6 +383,7 @@ export class SourceUpdater {
         try { fs.unlinkSync(tmpPath); } catch {}
         return { ok: false, localPath: '', bytes: 0, error: `下载失败 HTTP ${responseCode} (${totalBytes} B)` };
       }
+      emitProgress(totalBytes, expectedTotalBytes > 0 ? expectedTotalBytes : totalBytes, true);
       const checkFile = fs.openSync(tmpPath, fs.OpenMode.READ_ONLY);
       const magic = new ArrayBuffer(4);
       try {
@@ -284,6 +411,7 @@ export class SourceUpdater {
       return { ok: false, localPath: '', bytes: 0, error: String(e) };
     } finally {
       client.off('dataReceive');
+      client.off('dataReceiveProgress');
       client.destroy();
     }
   }

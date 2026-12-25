@@ -39,9 +39,20 @@
             "items": { "type": "string", "minLength": 1 }
           },
           "originalBundleName": { "type": "string", "minLength": 3 },
+          "iconUrl": { "type": "string" },
           "summary": { "type": "string" },
+          "highlights": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "screenshots": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
           "sourceRepo": { "type": "string" },
           "sourceUrl": { "type": "string" },
+          "updateJsonUrl": { "type": "string" },
+          "stars": { "type": "integer", "minimum": 0 },
           "license": { "type": "string" },
           "versionName": { "type": "string" },
           "versionCode": { "type": "integer", "minimum": 1 },

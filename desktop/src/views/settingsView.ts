@@ -233,7 +233,8 @@ export function bindSettingsEvents(): void {
     try {
       const beforeMb = state.cacheStats?.totalMb ?? 0;
       state.cacheStats = await clearInstallCache();
-      showToast(`已清理本地安装包与签名缓存（释放约 ${beforeMb} MB）`);
+      state.readmeCache = {};
+      showToast(`已清理本地安装包、README 与签名缓存（释放约 ${beforeMb} MB）`);
     } catch (e) {
       showToast(`清理缓存失败：${String(e)}`);
     } finally {

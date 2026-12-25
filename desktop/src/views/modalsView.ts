@@ -1,6 +1,6 @@
-import { addRepo, loadDefaultSource, pickLocalFile, removeRepo } from "../api";
+import { addRepo, loadDefaultSource, pickLocalFile, removeRepo, syncStoreSources } from "../api";
 import { executeInstallPipeline, triggerInstallCheck } from "../services/installFlow";
-import { isModalBusy, openConfirmModal, requestRender, state } from "../state";
+import { isModalBusy, openConfirmModal, requestOverlayRender, requestRender, state } from "../state";
 import { showToast } from "../ui/widgets";
 import { escapeHtml, suggestCoexistBundleName } from "../utils/format";
 import { bindAccountModalEvents, renderAccountModals } from "./accountModalsView";
@@ -80,35 +80,68 @@ function renderConflictModal(): string {
   `;
 }
 
+function formatRepoUpdatedLabel(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("ts:")) {
+    const secs = Number(trimmed.slice(3));
+    if (Number.isFinite(secs) && secs > 0) {
+      const d = new Date(secs * 1000);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return `更新于 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+  }
+  return trimmed;
+}
+
 function renderRepoModal(): string {
+  const modalBusy = state.busyRepoAdd || state.busyRepoSync;
+  const syncNoticeStyle = state.repoSyncHasError
+    ? "padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.32);font-size:12px;color:var(--text-1);line-height:1.5;"
+    : "padding:8px 10px;border-radius:8px;background:rgba(10,89,247,0.08);border:1px solid rgba(10,89,247,0.22);font-size:12px;color:var(--text-1);line-height:1.5;";
   return `
     <div class="modal-backdrop ${state.activeModal === "repo" ? "open" : ""}" data-modal-backdrop>
       <div class="modal-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <div style="font-size:16px;font-weight:800">管理开源软件源 (JSON)</div>
-          <button class="btn btn-secondary btn-sm" data-close-modal ${state.busyRepoAdd ? "disabled" : ""}>关闭</button>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button class="btn btn-soft-brand btn-sm" id="btnSyncAllRepos" ${modalBusy ? "disabled" : ""}>
+              ${state.busyRepoSync && state.busyRepoSyncUrl === "__all__" ? "正在更新全部源…" : "更新全部源"}
+            </button>
+            <button class="btn btn-secondary btn-sm" data-close-modal ${modalBusy ? "disabled" : ""}>关闭</button>
+          </div>
         </div>
         <div style="font-size:12px;color:var(--text-2);line-height:1.5;">
-          统一通过 JSON 软件源管理应用清单；源内可混排 GitHub / Gitee / GitLab 项目地址、Release 链接、直链安装包，后端自动识别版本与 .hap/.har 附件。
+          在这里拉取并更新软件源目录（失败时自动保留上次成功的历史内容，不会清空商店列表）；商店页「检查更新」仅核对手机已安装应用的版本。
         </div>
-        <div style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto;">
+        ${state.repoSyncMessage ? `<div style="${syncNoticeStyle}">${escapeHtml(state.repoSyncMessage)}</div>` : ""}
+        <div style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow:auto;">
           ${state.repos.map((r) => {
             const kindLabel = r.builtin
-              ? "官方内置"
+              ? "官方远程源"
               : r.url.startsWith("http://") || r.url.startsWith("https://")
                 ? "远程 JSON"
                 : "本地 JSON";
+            const updatedLabel = formatRepoUpdatedLabel(r.updated);
+            const syncErr = state.repoSyncErrors[r.url] || "";
+            const isSyncingThis = state.busyRepoSync && state.busyRepoSyncUrl === r.url;
             return `
-              <div class="check-row">
+              <div class="check-row" style="align-items:flex-start;">
                 <div style="min-width:0;flex:1;">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <span style="font-size:13px;font-weight:700">${escapeHtml(r.name)}</span>
                     <span class="pill ${r.builtin ? "pill-blue" : "pill-muted"}">${kindLabel}</span>
-                    <span class="row-sub">${r.apps} 个应用</span>
+                    <span class="row-sub">${r.apps} 个应用${updatedLabel ? ` · ${escapeHtml(updatedLabel)}` : ""}</span>
                   </div>
                   <div style="font-size:11px;color:var(--text-3);font-family:var(--font-mono);word-break:break-all;margin-top:2px;">${escapeHtml(r.url)}</div>
+                  ${syncErr ? `<div style="font-size:11px;color:var(--amber,#d97706);margin-top:3px;">更新失败（已保留历史内容）：${escapeHtml(syncErr)}</div>` : ""}
                 </div>
-                ${r.builtin ? "" : `<button class="btn btn-secondary btn-sm" style="color:var(--red)" data-rm-repo="${escapeHtml(r.url)}">移除</button>`}
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <button class="btn btn-secondary btn-sm" data-sync-repo="${escapeHtml(r.url)}" ${modalBusy ? "disabled" : ""}>
+                    ${isSyncingThis ? "更新中…" : "更新"}
+                  </button>
+                  ${r.builtin ? "" : `<button class="btn btn-secondary btn-sm" style="color:var(--red)" data-rm-repo="${escapeHtml(r.url)}" ${modalBusy ? "disabled" : ""}>移除</button>`}
+                </div>
               </div>
             `;
           }).join("")}
@@ -117,12 +150,12 @@ function renderRepoModal(): string {
           <input class="text-input" id="newRepoNameInput" value="${escapeHtml(state.repoNameDraft)}" placeholder="软件源名称（留空则自动读取 JSON 内 repoName）" />
           <div style="display:flex;gap:8px;">
             <input class="text-input mono" style="flex:1;" id="newRepoUrlInput" value="${escapeHtml(state.repoUrlDraft)}" placeholder="远程 https://.../source.json 或本地路径" />
-            <button class="btn btn-secondary btn-sm" id="btnPickLocalRepoJson">选择本地 JSON…</button>
+            <button class="btn btn-secondary btn-sm" id="btnPickLocalRepoJson" ${modalBusy ? "disabled" : ""}>选择本地 JSON…</button>
           </div>
           ${state.repoError ? `<div style="font-size:12px;color:var(--red);">${escapeHtml(state.repoError)}</div>` : ""}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <button class="btn-link-inline" id="btnToggleRepoSchema">${state.showRepoSchemaExample ? "收起 JSON 格式示例" : "查看 JSON 格式示例"}</button>
-            <button class="btn btn-primary btn-sm" id="btnAddRepoConfirm" ${state.busyRepoAdd ? "disabled" : ""}>
+            <button class="btn btn-primary btn-sm" id="btnAddRepoConfirm" ${modalBusy ? "disabled" : ""}>
               ${state.busyRepoAdd ? "正在校验并解析 JSON…" : "添加并解析软件源"}
             </button>
           </div>
@@ -133,8 +166,8 @@ function renderRepoModal(): string {
     "id": "demo-app",
     "name": "示例应用",
     "originalBundleName": "com.example.app",
-    "updateUrl": "https://github.com/owner/repo",
-    "summary": "自动解析 GitHub Release 中的 .hap 附件"
+    "updateUrl": "https://github.com/owner/repo/releases/latest/download/update.json",
+    "summary": "支持 GitHub Release 仓库地址或工具自带的 update.json 清单"
   }]
 }</pre>
           ` : ""}
@@ -167,6 +200,53 @@ export function renderModalsHtml(): string {
 }
 
 function bindConflictAndRepoModalEvents(): void {
+  const runRepoSync = async (targetUrl?: string): Promise<void> => {
+    if (state.busyRepoSync || state.busyRepoAdd) return;
+    state.busyRepoSync = true;
+    state.busyRepoSyncUrl = targetUrl || "__all__";
+    state.repoSyncHasError = false;
+    state.repoSyncMessage = targetUrl ? "正在更新选定软件源…" : "正在更新全部软件源…";
+    requestOverlayRender();
+    try {
+      const res = await syncStoreSources(targetUrl, state.selectedUdid || undefined);
+      state.repos = res.repos;
+      if (res.apps.length > 0 || res.repos.length === 0) {
+        state.apps = res.apps;
+      }
+      const nextErrors: Record<string, string> = targetUrl ? { ...state.repoSyncErrors } : {};
+      for (const r of res.results) {
+        if (r.ok) {
+          delete nextErrors[r.url];
+        } else {
+          nextErrors[r.url] = r.error || "加载失败";
+        }
+      }
+      state.repoSyncErrors = nextErrors;
+      state.repoSyncHasError = res.failed > 0;
+      state.repoSyncMessage = res.summary;
+      showToast(res.summary);
+    } catch (e) {
+      state.repoSyncHasError = true;
+      state.repoSyncMessage = `软件源更新失败，已保留历史内容：${String(e)}`;
+      showToast(state.repoSyncMessage);
+    } finally {
+      state.busyRepoSync = false;
+      state.busyRepoSyncUrl = "";
+      requestRender();
+    }
+  };
+
+  document.getElementById("btnSyncAllRepos")?.addEventListener("click", () => {
+    void runRepoSync();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-sync-repo]").forEach((btn) => {
+    btn.onclick = () => {
+      const url = btn.dataset.syncRepo || "";
+      if (url) void runRepoSync(url);
+    };
+  });
+
   document.getElementById("newRepoNameInput")?.addEventListener("input", (e) => { state.repoNameDraft = (e.target as HTMLInputElement).value; });
   const repoUrlInput = document.getElementById("newRepoUrlInput") as HTMLInputElement | null;
   repoUrlInput?.addEventListener("input", (e) => { state.repoUrlDraft = (e.target as HTMLInputElement).value; });

@@ -17,6 +17,8 @@ import { IndexController, IndexFormBridge } from '../services/IndexController';
 import { IndexInstallController } from '../services/IndexInstallController';
 import { IndexSyncBridge, IndexSyncController } from '../services/IndexSyncController';
 import { IndexActionBridge, IndexActionController } from '../services/IndexActionController';
+import { IndexUpdateController } from '../services/IndexUpdateController';
+import { PendingHapTransferNotice } from '../services/LanHapPullService';
 import { AutoPairResult } from '../services/CloudAccountService';
 
 @Entry
@@ -25,15 +27,13 @@ struct Index {
   @State ui: IndexUiState = new IndexUiState();
   @StorageProp('sideCutoutLeft') sideCutoutLeft: number = 0;
   @StorageProp('sideCutoutRight') sideCutoutRight: number = 0;
+  @StorageProp('statusBarTop') statusBarTop: number = 0;
   @State @Watch('onTabChanged') currentTab: number = 0;
   @State queueSeg: number = 1;
   @State manualPortInput: string = '41823';
-  @State filtersOpen: boolean = false;
   @State storeSearch: string = '';
-  @State compatFilter: string = 'all';
   @State categoryFilter: string = 'all';
   @State statusFilter: string = 'all';
-  @State selectedRepoId: string = 'all';
   @State newRepoName: string = '';
   @State newRepoUrl: string = '';
   @State localHapPath: string = '';
@@ -46,11 +46,13 @@ struct Index {
   @State busySyncAction: boolean = false;
   @StorageLink('pendingSyncSeq') @Watch('onPendingSyncSeqChanged') pendingSyncSeq: number = 0;
   @StorageLink('incomingPairSeq') @Watch('onIncomingPairChanged') incomingPairSeq: number = 0;
+  @StorageLink('incomingHapSeq') @Watch('onIncomingHapChanged') incomingHapSeq: number = 0;
   @StorageProp('activeLanPairPin') activeLanPairPin: string = '';
-  @StorageProp('lanPairKey') lanPairKey: string = '';
+  @StorageProp('lanPairKey') @Watch('onLanPairKeyChanged') lanPairKey: string = '';
   private readonly selfVersionName: string = getSelfSignatureIdentity().versionName || '2.0.0';
   private lastHandledSyncSeq: number = 0;
   private lastHandledPairSeq: number = 0;
+  private lastHandledHapSeq: number = 0;
   private lastAutoScanAt: number = 0;
 
   private readonly formBridge: IndexFormBridge = {
@@ -73,7 +75,8 @@ struct Index {
     setPendingEnvelope: (v: IncomingSyncEnvelope | null): void => { this.pendingEnvelope = v; },
     setPendingPreview: (v: SyncPreviewInfo | null): void => { this.pendingPreview = v; },
     getBusySyncAction: (): boolean => this.busySyncAction,
-    setBusySyncAction: (v: boolean): void => { this.busySyncAction = v; }
+    setBusySyncAction: (v: boolean): void => { this.busySyncAction = v; },
+    onIncomingPcHap: (h: string, p: number, u: string, k: string, n: PendingHapTransferNotice): void => { void this.upd.handleIncomingPcHap(h, p, u, k, n); }
   };
   private readonly actionBridge: IndexActionBridge = {
     setCurrentTab: (v: number): void => { this.currentTab = v; },
@@ -90,6 +93,7 @@ struct Index {
   private inst: IndexInstallController = new IndexInstallController(this.ui, this.ctrl, this.formBridge);
   private sync: IndexSyncController = new IndexSyncController(this.ui, this.ctrl, this.inst, this.syncBridge);
   private act: IndexActionController = new IndexActionController(this.ui, this.ctrl, this.inst, this.actionBridge);
+  private upd: IndexUpdateController = new IndexUpdateController(this.ui, this.ctrl, this.inst, this.actionBridge);
 
   aboutToAppear(): void {
     // 确保控制器持有 @State 响应式代理对象，避免子控制器修改 ui 字段不触发重渲染
@@ -97,6 +101,7 @@ struct Index {
     this.inst = new IndexInstallController(this.ui, this.ctrl, this.formBridge);
     this.sync = new IndexSyncController(this.ui, this.ctrl, this.inst, this.syncBridge);
     this.act = new IndexActionController(this.ui, this.ctrl, this.inst, this.actionBridge);
+    this.upd = new IndexUpdateController(this.ui, this.ctrl, this.inst, this.actionBridge);
     try {
       this.ui.deviceModelName = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS 设备';
     } catch (err) {
@@ -109,6 +114,7 @@ struct Index {
     }).then(() => {
       this.sync.startDesktopHeartbeat();
       this.onIncomingPairChanged();
+      this.onIncomingHapChanged();
     });
     LanSyncServer.setDesktopFoundListener((peers: Array<DesktopPeerInfo>) => {
       this.sync.handleUdpPeersUpdated(peers);
@@ -127,7 +133,7 @@ struct Index {
 
   private triggerAutoDeviceAppScan(): void {
     const now = Date.now();
-    if (!this.ui.hdcdOnline || this.ui.repoRefreshing || this.ui.busyScanManaged || now - this.lastAutoScanAt < 6000) {
+    if (!this.ui.hdcdOnline || this.ui.repoRefreshing || this.ui.busyStoreCheck || this.ui.busyScanManaged || now - this.lastAutoScanAt < 6000) {
       return;
     }
     this.lastAutoScanAt = now;
@@ -152,7 +158,7 @@ struct Index {
     if (this.ui.showRenewSheet) { this.ui.showRenewSheet = false; return true; }
     if (this.ui.showDesktopSyncModal) { this.ui.showDesktopSyncModal = false; return true; }
     if (this.ui.showLogModal) { this.ui.showLogModal = false; return true; }
-    if (this.ui.showSettingsModal) { this.ui.showSettingsModal = false; return true; }
+    if (this.ui.activeSettingSheet.length > 0) { this.ui.activeSettingSheet = ''; return true; }
     if (this.ui.showDeleteCertModal) { this.ui.showDeleteCertModal = false; return true; }
     if (this.ui.showSignOutModal) { this.ui.showSignOutModal = false; return true; }
     if (this.ui.showConflictModal) { this.ui.showConflictModal = false; return true; }
@@ -160,11 +166,7 @@ struct Index {
     if (this.ui.showHdcdModal) { this.ui.showHdcdModal = false; return true; }
     if (this.ui.selectedApp !== null) { this.ui.selectedApp = null; return true; }
     if (this.ui.showOnboarding) { this.ui.showOnboarding = false; return true; }
-    if (this.currentTab === 1 && this.filtersOpen) { this.filtersOpen = false; return true; }
-    if (this.currentTab !== 0) {
-      this.currentTab = 0;
-      return true;
-    }
+    if (this.currentTab !== 0) { this.currentTab = 0; return true; }
     return false;
   }
 
@@ -185,79 +187,67 @@ struct Index {
     void this.sync.handleIncomingPairUri(uri);
   }
 
+  private onIncomingHapChanged(): void {
+    if (this.incomingHapSeq <= 0 || this.incomingHapSeq === this.lastHandledHapSeq) return;
+    const hapPath = AppStorage.get<string>('incomingHapPath') ?? '';
+    if (!hapPath) return;
+    this.lastHandledHapSeq = this.incomingHapSeq;
+    this.act.handleIncomingHapPath(hapPath);
+  }
+
+  private onLanPairKeyChanged(): void {
+    if (this.lanPairKey.length === 64) {
+      if (this.ui.pcConnectState === 'success' && this.ui.pcConnectStage.includes('等待')) {
+        this.ui.pcConnectStage = '局域网安全配对完成';
+        this.ui.pcConnectDetail = '已建立加密同步通道，后续电脑 IP 变化重扫可直接重连';
+      }
+      void this.sync.refreshDesktopLiveness(false);
+    }
+  }
+
   private onPendingSyncSeqChanged(): void {
-    if (this.pendingSyncSeq <= 0 || this.pendingSyncSeq === this.lastHandledSyncSeq) {
-      return;
-    }
+    if (this.pendingSyncSeq <= 0 || this.pendingSyncSeq === this.lastHandledSyncSeq) return;
     const raw = AppStorage.get<string>('pendingSyncEnvelopeJson') ?? '';
-    if (!raw) {
-      return;
-    }
+    if (!raw) return;
     this.lastHandledSyncSeq = this.pendingSyncSeq;
     this.sync.handlePendingSyncEnvelope(raw);
   }
 
   @Builder
   MainWorkspace() {
-    Column() {
+    Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         WorkspaceTopBar({
           rail: this.ui.isWideLayout(),
           currentTab: this.currentTab,
-          repoRefreshing: this.ui.repoRefreshing,
-          repoCount: this.ui.repos.length,
-          onOpenLogModal: () => { this.ui.showLogModal = true; },
-          onCheckUpdates: () => { void this.ctrl.runStoreTask(() => this.inst.scanInstalledDebugApps(true)); },
-          onOpenRepoModal: () => { this.ui.showRepoModal = true; },
-          onOpenSettings: () => { this.ctrl.refreshCacheStats(); this.ui.showSettingsModal = true; }
+          onOpenXiaoyiHelp: () => { this.ui.showXiaoyiDiagModal = true; }
         })
 
         IndexTabBody({
-          currentTab: this.currentTab,
-          deviceModelName: this.ui.deviceModelName,
-          hdcdOnline: this.ui.hdcdOnline,
-          hdcdPort: this.ui.hdcdPort,
-          huksSynced: this.ui.huksSynced,
-          pcOnline: this.ui.pcOnline,
-          pcTransport: this.ui.pcTransport,
-          loggedIn: this.ui.loggedIn,
-          accountName: this.ui.accountName,
-          accountUserId: this.ui.accountUserId,
-          accountAvatarUrl: this.ui.accountAvatarUrl,
-          realName: this.ui.realName,
-          oauthSite: this.ui.oauthSite,
-          certSha256: this.ui.certSha256,
-          fullDeviceUdid: this.ui.fullDeviceUdid,
-          sealedCreds: this.ui.sealedCreds,
-          certs: this.ui.certs,
-          agcDevices: this.ui.agcDevices,
-          apps: this.ui.apps,
-          repos: this.ui.repos,
-          storeNotice: this.ui.storeNotice, storeBusy: this.ui.repoRefreshing,
-          onRefreshRepos: () => { void this.ctrl.runStoreTask(); },
-          queueCount: this.ui.queue.length,
-          managedApps: this.ui.managedApps,
-          wideLayout: this.ui.isWideLayout(),
-          compactLayout: this.ui.winHeight < 440,
-          busyScanManaged: this.ui.busyScanManaged,
-          busyBatchRenew: this.ui.busyBatchRenew,
-          busyDownloadId: this.ui.busyDownloadId,
-          busyInstallAppId: this.ui.busyInstallAppId,
-          busyOnDeviceInstall: this.ui.busyOnDeviceInstall,
-          busyOAuth: this.ui.busyOAuth,
-          busyCertRefresh: this.ui.busyCertRefresh,
-          busyDeviceRefresh: this.ui.busyDeviceRefresh,
-          onDeviceStageText: this.ui.onDeviceStageText,
-          keepOriginalBundle: this.ui.keepOriginalBundle,
-          lastInspectMeta: this.ui.lastInspectMeta,
-          localSignHistory: this.ui.localSignHistory,
+          currentTab: this.currentTab, deviceModelName: this.ui.deviceModelName,
+          hdcdOnline: this.ui.hdcdOnline, hdcdPort: this.ui.hdcdPort, huksSynced: this.ui.huksSynced,
+          pcOnline: this.ui.pcOnline, pcTransport: this.ui.pcTransport,
+          loggedIn: this.ui.loggedIn, accountName: this.ui.accountName,
+          accountUserId: this.ui.accountUserId, accountAvatarUrl: this.ui.accountAvatarUrl,
+          realName: this.ui.realName, oauthSite: this.ui.oauthSite,
+          certSha256: this.ui.certSha256, fullDeviceUdid: this.ui.fullDeviceUdid,
+          sealedCreds: this.ui.sealedCreds, certs: this.ui.certs, agcDevices: this.ui.agcDevices,
+          apps: this.ui.apps, repos: this.ui.repos,
+          storeNotice: this.ui.storeNotice, storeBusy: this.ui.busyStoreCheck || this.ui.repoRefreshing,
+          onCheckUpdates: () => { void this.ctrl.runStoreTask(() => this.inst.scanInstalledDebugApps(true)); },
+          queueCount: this.ui.queue.length, managedApps: this.ui.managedApps,
+          wideLayout: this.ui.isWideLayout(), compactLayout: this.ui.winHeight < 440,
+          busyScanManaged: this.ui.busyScanManaged, busyBatchRenew: this.ui.busyBatchRenew,
+          busyDownloadId: this.ui.busyDownloadId, busyInstallAppId: this.ui.busyInstallAppId,
+          busyOnDeviceInstall: this.ui.busyOnDeviceInstall, busyOAuth: this.ui.busyOAuth,
+          busyCertRefresh: this.ui.busyCertRefresh, busyDeviceRefresh: this.ui.busyDeviceRefresh,
+          selfVersionName: this.selfVersionName, selfUpdateLatest: this.ui.selfUpdateLatest, selfUpdateBusy: this.ui.selfUpdateBusy,
+          themePref: this.ui.themePref, useInstallCache: this.ui.useInstallCache, cacheTotalLabel: this.ui.cacheStats.totalLabel,
+          onDeviceStageText: this.ui.onDeviceStageText, keepOriginalBundle: this.ui.keepOriginalBundle,
+          lastInspectMeta: this.ui.lastInspectMeta, localSignHistory: this.ui.localSignHistory,
           installedBundles: this.ui.installedBundles,
-          storeSearch: $storeSearch,
-          compatFilter: $compatFilter,
-          categoryFilter: $categoryFilter,
+          storeSearch: $storeSearch, categoryFilter: $categoryFilter,
           statusFilter: $statusFilter,
-          selectedRepoId: $selectedRepoId,
-          filtersOpen: $filtersOpen,
           localHapPath: this.localHapPath,
           onEditPath: (path: string) => { this.act.editLocalPath(path); },
           localCoexistBundle: $localCoexistBundle,
@@ -268,28 +258,33 @@ struct Index {
           onOpenOnboarding: () => { this.ui.showOnboarding = true; },
           onNavigateTab: (t: number) => { this.currentTab = t; },
           onNavigateStoreUpdatable: () => {
-            this.storeSearch = ''; this.compatFilter = 'all'; this.categoryFilter = 'all';
-            this.selectedRepoId = 'all';
-            this.statusFilter = 'updatable';
-            this.currentTab = 1;
+            this.storeSearch = ''; this.categoryFilter = 'all';
+            this.statusFilter = 'updatable'; this.currentTab = 1;
           },
           onQuickPickLocalHap: () => { this.currentTab = 2; void this.inst.handlePickLocalHap(); },
           onQuickScanInstalled: () => { void this.inst.scanInstalledDebugApps(false); },
           onOpenLogConsole: () => { this.ui.showLogModal = true; },
-          onOpenXiaoyiHelp: () => { this.ui.showXiaoyiDiagModal = true; },
-          onOpenSettings: () => { this.ctrl.refreshCacheStats(); this.ui.showSettingsModal = true; },
+          onOpenSettingSheet: (sheet: string) => {
+            if (sheet === 'cache') this.ctrl.refreshCacheStats();
+            this.ui.activeSettingSheet = sheet;
+            if (sheet === 'update' && !this.ui.selfUpdateBusy && this.ui.selfUpdateState === 'idle') {
+              void this.upd.handleCheckSelfUpdate(this.selfVersionName);
+            }
+          },
           onSelectApp: (app: StoreApp) => { this.ui.selectedApp = app; },
           onTriggerInstall: (app: StoreApp) => { void this.inst.triggerInstall(app); },
           onLaunchBundle: (bn: string) => { void this.inst.handleLaunchBundle(bn); },
-          onOpenRepoModal: () => { this.ui.showRepoModal = true; },
+          onOpenRepoModal: () => { this.ui.repoSyncNotice = ''; this.ui.repoSyncFailed = false; this.ui.showRepoModal = true; },
           onPickLocalHap: () => { void this.inst.handlePickLocalHap(); },
           onInspectLocalPath: () => { this.act.handleInspectLocalPath(); },
           onRewriteCoexist: () => { void this.act.handleRewriteCoexist(); },
           onEnqueueLocal: () => { this.act.handleEnqueueLocal(); },
           onSignAndInstallLocal: () => { void this.act.handleSignAndInstallLocal(); },
+          onShareLocalHap: () => { void this.act.handleShareLocalHap(); },
           onClearHistory: async () => { await ArkDockDb.clearLocalSignHistory(); this.ui.localSignHistory = []; this.ctrl.showToast('已清空本地自签历史'); },
           onLoadHistoryItem: (rec: DbLocalSignRecord) => { this.act.handleLoadHistoryItem(rec); },
           onReinstallHistoryItem: (rec: DbLocalSignRecord) => { void this.act.handleReinstallHistoryItem(rec); },
+          onShareHistoryItem: (rec: DbLocalSignRecord) => { void this.act.handleShareHistoryItem(rec); },
           onDeleteHistoryItem: (rec: DbLocalSignRecord) => { void this.act.handleDeleteHistoryItem(rec); },
           onChangeOAuthSite: (site: string) => {
             this.ui.oauthSite = site;
@@ -303,7 +298,7 @@ struct Index {
           onRefreshDevices: () => { void this.ctrl.refreshAgcDevices(false); },
           onDeleteCert: (c: CertSlot) => { if (c.id) { this.ui.pendingDeleteCert = c; this.ui.showDeleteCertModal = true; } }
         })
-      }.width('100%').layoutWeight(1)
+      }.width('100%').height('100%')
 
       if (!this.ui.isWideLayout()) {
         BottomNavBar({
@@ -311,7 +306,7 @@ struct Index {
           queueBadgeCount: this.ui.queue.length + this.ui.getExpiringCount()
         })
       }
-    }.layoutWeight(1).height('100%').backgroundColor($r('app.color.bg_page'))
+    }.layoutWeight(1).height('100%').padding({ top: this.statusBarTop }).backgroundColor($r('app.color.bg_page'))
   }
 
   build() {
@@ -321,8 +316,7 @@ struct Index {
           SideRailView({
             currentTab: $currentTab,
             compact: this.ui.winHeight < 380,
-            queueBadgeCount: this.ui.queue.length + this.ui.getExpiringCount(),
-            onOpenSettings: () => { this.ctrl.refreshCacheStats(); this.ui.showSettingsModal = true; }
+            queueBadgeCount: this.ui.queue.length + this.ui.getExpiringCount()
           })
         }
         this.MainWorkspace()
@@ -331,6 +325,7 @@ struct Index {
       .onAreaChange((_, n: Area) => {
         this.ui.winWidth = Number(n.width);
         this.ui.winHeight = Number(n.height);
+        AppStorage.setOrCreate('isWideLayout', this.ui.isWideLayout());
       })
 
       IndexModalStack({
@@ -340,15 +335,23 @@ struct Index {
         hdcdOnline: this.ui.hdcdOnline, hdcdPort: this.ui.hdcdPort,
         fullDeviceUdid: this.ui.fullDeviceUdid, manualPortInput: $manualPortInput,
         showRepoModal: this.ui.showRepoModal, repos: this.ui.repos, repoRefreshing: this.ui.repoRefreshing,
+        refreshingRepoId: this.ui.refreshingRepoId, repoSyncNotice: this.ui.repoSyncNotice, repoSyncFailed: this.ui.repoSyncFailed,
         newRepoName: $newRepoName, newRepoUrl: $newRepoUrl, showConflictModal: this.ui.showConflictModal,
         conflictBundle: this.ui.conflictBundle, conflictProvisionType: this.ui.conflictProvisionType,
         conflictExistingVersion: this.ui.conflictExistingVersion, showSignOutModal: this.ui.showSignOutModal,
         showDeleteCertModal: this.ui.showDeleteCertModal, pendingDeleteCert: this.ui.pendingDeleteCert,
         filesDir: AppStorage.get<string>('sandboxFilesDir') ?? '',
-        showSettingsModal: this.ui.showSettingsModal, themePref: this.ui.themePref, keepOriginalBundle: this.ui.keepOriginalBundle,
+        activeSettingSheet: this.ui.activeSettingSheet, themePref: this.ui.themePref, keepOriginalBundle: this.ui.keepOriginalBundle,
         useInstallCache: this.ui.useInstallCache, cacheStats: this.ui.cacheStats, managedCount: this.ui.managedApps.length,
-        historyCount: this.ui.localSignHistory.length, showLogModal: this.ui.showLogModal,
-        showXiaoyiDiagModal: this.ui.showXiaoyiDiagModal, appLogs: this.ui.appLogs,
+        historyCount: this.ui.localSignHistory.length, selfUpdateBusy: this.ui.selfUpdateBusy, selfUpdateState: this.ui.selfUpdateState,
+        selfUpdateLatest: this.ui.selfUpdateLatest, selfUpdateMessage: this.ui.selfUpdateMessage, incomingHap: this.ui.incomingHap,
+        showLogModal: this.ui.showLogModal, showXiaoyiDiagModal: this.ui.showXiaoyiDiagModal, activeTab: this.currentTab,
+        storeAppCount: this.ui.apps.length, updatableCount: this.ui.apps.filter((a: StoreApp) => Boolean(a.hasUpdate)).length,
+        storeNotice: this.ui.storeNotice, loggedIn: this.ui.loggedIn, oauthSite: this.ui.oauthSite,
+        localHapSummary: this.ui.lastInspectMeta?.ok
+          ? `${this.ui.lastInspectMeta.bundleName} v${this.ui.lastInspectMeta.versionName} (${this.ui.lastInspectMeta.aclRiskLevel})`
+          : this.localHapPath,
+        debugCertCount: this.ui.certs.filter((c: CertSlot) => c.certType === '1' || !c.certType).length, appLogs: this.ui.appLogs,
         showDesktopSyncModal: this.ui.showDesktopSyncModal, lastSyncSummary: this.ui.lastSyncSummary,
         discoveredDesktops: this.discoveredDesktops, busyConnectLan: this.busyConnectLan,
         lanPaired: this.lanPairKey.length === 64, selfVersionName: this.selfVersionName,
@@ -360,11 +363,13 @@ struct Index {
         onCloseSelectedApp: () => { this.ui.selectedApp = null; },
         onDownloadAndInspect: (app: StoreApp) => { void this.act.handleDownloadAndInspect(app); },
         onTriggerInstall: (app: StoreApp) => { void this.inst.triggerInstall(app); },
-        onOpenSystemAbout: () => { void this.sync.handleOpenSystemAbout(); },
+        onOpenHdcdConfig: () => { this.manualPortInput = this.ui.hdcdPort; this.ui.showHdcdModal = true; }, onOpenSystemAbout: () => { void this.sync.handleOpenSystemAbout(); },
         onOpenDevOptions: () => { void this.sync.handleOpenDevOptions(); },
         onAutoDiscoverHdcd: () => { void this.sync.handleAutoDiscoverHdcd(); },
         onHandshakeAndSavePort: () => { void this.sync.handleHandshakeAndSavePort(); },
         onCloseHdcdModal: () => { this.ui.showHdcdModal = false; },
+        onRefreshAllRepos: () => { void this.act.handleRefreshRepos(); },
+        onRefreshSingleRepo: (r: RepoItem) => { void this.act.handleRefreshRepos(r); },
         onRemoveRepo: (r: RepoItem) => { void this.act.handleRemoveRepo(r); },
         onImportLocalJson: () => { void this.act.handleImportLocalJson(); },
         onAddCustomRepo: () => { void this.act.handleAddCustomRepo(); },
@@ -393,21 +398,16 @@ struct Index {
           if (ArkDockDb.isReady()) void ArkDockDb.setSetting('useInstallCache', isOn ? 'true' : 'false');
           this.ctrl.showToast(`安装复用本地缓存已${isOn ? '开启' : '关闭'}`);
         },
-        onClearCache: () => { this.inst.handleClearCache(); },
-        onCloseSettingsModal: () => { this.ui.showSettingsModal = false; },
-        onClearLogs: () => { this.ui.appLogs = []; this.ctrl.showToast('已清空运行日志'); },
-        onCloseLogModal: () => { this.ui.showLogModal = false; },
-        onOpenXiaoyiDiag: () => {
-          this.ui.showSettingsModal = false;
-          this.ui.showLogModal = false;
-          this.ui.showXiaoyiDiagModal = true;
-        },
-        onCloseXiaoyiDiagModal: () => { this.ui.showXiaoyiDiagModal = false; },
-        onRefreshMdns: () => { this.sync.handleRefreshMdns(); },
-        onScanQrPair: () => { void this.sync.handleScanQrPair(); },
-        onRegisterDesktopPeer: (peer: DesktopPeerInfo) => { void this.sync.handleRegisterDesktopPeer(peer); },
-        onResetLanPairKey: () => { void this.sync.handleResetLanPairKey(); },
-        onCloseDesktopSyncModal: () => { this.sync.resetConnectCard(); this.ui.showDesktopSyncModal = false; },
+        onClearCache: () => { this.inst.handleClearCache(); }, onCloseSettingsModal: () => { this.ui.activeSettingSheet = ''; },
+        onCheckSelfUpdate: () => { void this.upd.handleCheckSelfUpdate(this.selfVersionName); },
+        onDownloadSelfUpdate: () => { void this.upd.handleDownloadSelfUpdate(); },
+        onInstallIncomingHap: () => { this.upd.handleInstallIncomingHapNow(); },
+        onOpenIncomingHapLocalSign: () => { this.upd.handleOpenIncomingHapInLocalSign(); },
+        onCloseIncomingHap: () => { this.ui.incomingHap = null; },
+        onClearLogs: () => { this.ui.appLogs = []; this.ctrl.showToast('已清空运行日志'); }, onCloseLogModal: () => { this.ui.showLogModal = false; },
+        onCloseXiaoyiDiagModal: () => { this.ui.showXiaoyiDiagModal = false; }, onRefreshMdns: () => { this.sync.handleRefreshMdns(); },
+        onScanQrPair: () => { void this.sync.handleScanQrPair(); }, onRegisterDesktopPeer: (peer: DesktopPeerInfo) => { void this.sync.handleRegisterDesktopPeer(peer); },
+        onResetLanPairKey: () => { void this.sync.handleResetLanPairKey(); }, onCloseDesktopSyncModal: () => { this.sync.resetConnectCard(); this.ui.showDesktopSyncModal = false; },
         onRemoveQueueItem: (bn: string) => { this.ui.queue = this.ui.queue.filter((q: QueueItem) => q.bundleName !== bn); },
         onExecuteQueueAll: () => { void this.inst.executeQueueAll(); },
         onScanInstalledApps: () => { void this.inst.scanInstalledDebugApps(false); },
@@ -440,7 +440,8 @@ struct Index {
         !this.ui.showConflictModal) {
         InstallProgressOverlay({
           stageText: this.ui.onDeviceStageText || (this.ui.busyDownloadId.length > 0 ? '正在下载安装包…' : '正在签名并安装…'),
-          isStoreDownload: this.ui.busyDownloadId.length > 0,
+          isStoreDownload: this.ui.busyDownloadId.length > 0, isInstalling: this.ui.busyOnDeviceInstall || this.ui.busyInstallAppId.length > 0 || this.ui.installResultState !== 'idle',
+          downloadPercent: this.ui.downloadPercent, downloadSpeedText: this.ui.downloadSpeedText, downloadSizeText: this.ui.downloadSizeText,
           resultState: this.ui.installResultState,
           resultTitle: this.ui.installResultTitle,
           resultAppName: this.ui.installResultAppName,
@@ -486,7 +487,7 @@ struct Index {
           .shadow({ radius: 16, color: 'rgba(15, 23, 42, 0.14)', offsetX: 0, offsetY: 6 })
           .onClick(() => { this.ui.toastText = ''; })
         }
-        .width('100%').height('100%').padding({ top: 56, left: 18, right: 18 })
+        .width('100%').height('100%').padding({ top: this.statusBarTop + 12, left: 18, right: 18 })
         .alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Start)
         .hitTestBehavior(HitTestMode.Transparent)
       }

@@ -1,5 +1,7 @@
-import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import { fileUri, picker, fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 
 export interface PickedHapFile {
   ok: boolean;
@@ -167,6 +169,41 @@ export class HapPicker {
       return { ok: true, sandboxPath: dstUri, fileName: suggestedName, fileSize: totalBytes, error: '' };
     } catch (e) {
       return { ok: false, sandboxPath: '', fileName: '', fileSize: 0, error: String(e) };
+    }
+  }
+
+  static async shareHapFile(
+    ctx: common.UIAbilityContext | undefined,
+    filePath: string,
+    displayTitle?: string
+  ): Promise<PickedHapFile> {
+    if (!ctx) {
+      return { ok: false, sandboxPath: '', fileName: '', fileSize: 0, error: '应用上下文未就绪' };
+    }
+    const cleanPath = (filePath || '').trim();
+    try {
+      if (!cleanPath || !fs.accessSync(cleanPath)) {
+        return { ok: false, sandboxPath: '', fileName: '', fileSize: 0, error: '安装包文件不存在或已被清理' };
+      }
+      const stat = fs.statSync(cleanPath);
+      const rawName = cleanPath.substring(cleanPath.lastIndexOf('/') + 1) || 'app.hap';
+      const title = (displayTitle && displayTitle.trim().length > 0) ? displayTitle.trim() : rawName;
+      const uri = fileUri.getUriFromPath(cleanPath);
+      const shareData = new systemShare.SharedData({
+        utd: utd.UniformDataType.OPENHARMONY_HAP,
+        uri,
+        title,
+        description: `HarmonyOS 安装包 (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`,
+        label: 'FILE'
+      });
+      const controller = new systemShare.ShareController(shareData);
+      await controller.show(ctx, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+        selectionMode: systemShare.SelectionMode.SINGLE
+      });
+      return { ok: true, sandboxPath: cleanPath, fileName: rawName, fileSize: stat.size, error: '' };
+    } catch (e) {
+      return { ok: false, sandboxPath: cleanPath, fileName: '', fileSize: 0, error: String(e) };
     }
   }
 }

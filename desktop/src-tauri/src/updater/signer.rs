@@ -1,31 +1,33 @@
-use super::curl_path;
+use super::url_http::{http_download_to_file_with_progress, DownloadProgress};
 use crate::{hdc, storage};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 真实下载远程 .hap 到本地缓存并校验 ZIP/HAP 魔数
-pub fn download_hap_to_cache(url: &str, dest_path: &Path) -> Result<u64, String> {
+/// 真实下载远程 .hap 到本地缓存并校验 ZIP/HAP 魔数（支持进度回调）
+pub fn download_hap_to_cache_with_progress<F>(
+    url: &str,
+    dest_path: &Path,
+    on_progress: F,
+) -> Result<u64, String>
+where
+    F: FnMut(DownloadProgress) + Send + 'static,
+{
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
     }
     let tmp_path = dest_path.with_extension("hap.part");
-    let tmp_str = tmp_path.to_string_lossy().to_string();
-    let args = ["-fsSL", "--max-time", "120", "-A", "ArkDock/2.0", "-o", &tmp_str, url];
-    let out = hdc::run_cmd_with_timeout(&curl_path(), &args, Duration::from_secs(125))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&tmp_path);
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!("下载 .hap 失败: {err}"));
-    }
-    let bytes = fs::read(&tmp_path).map_err(|e| format!("读取已下载文件失败: {e}"))?;
-    let is_zip = bytes.len() >= 4 && &bytes[0..2] == b"PK";
-    let is_gzip = bytes.len() >= 4 && bytes[0] == 0x1f && bytes[1] == 0x8b;
-    if !is_zip && !is_gzip {
+    let size = match http_download_to_file_with_progress(url, &tmp_path, 120, on_progress) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("下载 .hap 失败: {e}"));
+        }
+    };
+    if is_valid_cached_package(&tmp_path).is_none() {
         let _ = fs::remove_file(&tmp_path);
         return Err("下载的文件不是有效的 .hap/.hsp/.har 安装包（魔数校验失败）".to_string());
     }
-    let size = bytes.len() as u64;
     fs::rename(&tmp_path, dest_path).map_err(|e| format!("保存缓存文件失败: {e}"))?;
     Ok(size)
 }
@@ -52,6 +54,10 @@ pub fn resolve_arkdock_hapsigner() -> Option<PathBuf> {
     let sidecar_name = format!("arkdock-hapsigner-{target_triple}{exe_suffix}");
 
     let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res_dir) = crate::hdc::RESOURCE_DIR.get() {
+        candidates.push(res_dir.join(&bin_name));
+        candidates.push(res_dir.join("resources/toolchains").join(&bin_name));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(&bin_name));
@@ -60,11 +66,14 @@ pub fn resolve_arkdock_hapsigner() -> Option<PathBuf> {
             candidates.push(dir.join("../Resources/resources/toolchains").join(&bin_name));
         }
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    candidates.push(manifest_dir.join("binaries").join(&sidecar_name));
-    candidates.push(manifest_dir.join("resources/toolchains").join(&bin_name));
-    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        candidates.push(repo_root.join("poc/poc2-hap-resigner/build-mac").join(&bin_name));
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        candidates.push(manifest_dir.join("binaries").join(&sidecar_name));
+        candidates.push(manifest_dir.join("resources/toolchains").join(&bin_name));
+        if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+            candidates.push(repo_root.join("poc/poc2-hap-resigner/build-mac").join(&bin_name));
+        }
     }
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -75,11 +84,14 @@ fn resolve_deveco_session_and_workdir() -> Option<(PathBuf, PathBuf)> {
     if user_session.exists() {
         return Some((user_session, data_dir.join("autosign")));
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        let local_session = repo_root.join(".arkdock-local/deveco_session.json");
-        if local_session.exists() {
-            return Some((local_session, repo_root.join(".arkdock-local/autosign")));
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+            let local_session = repo_root.join(".arkdock-local/deveco_session.json");
+            if local_session.exists() {
+                return Some((local_session, repo_root.join(".arkdock-local/autosign")));
+            }
         }
     }
     None
@@ -253,21 +265,27 @@ fn sign_with_deveco_local_toolchain(
     let sign_tool = lib_dir.join("hap-sign-tool.jar");
     let keystore = lib_dir.join("OpenHarmony.p12");
     let profile_cert = lib_dir.join("OpenHarmonyProfileRelease.pem");
-    let app_cert = [
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|d| d.join("../Resources/resources/toolchains/OpenHarmonyApplication.pem")))
-            .unwrap_or_default(),
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|d| d.join("resources/toolchains/OpenHarmonyApplication.pem")))
-            .unwrap_or_default(),
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/toolchains/OpenHarmonyApplication.pem")),
-        lib_dir.join("OpenHarmonyApplication.pem"),
-    ]
-    .into_iter()
-    .find(|p| p.exists())
-    .unwrap_or_else(|| lib_dir.join("OpenHarmonyApplication.pem"));
+    let mut app_cert_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res_dir) = crate::hdc::RESOURCE_DIR.get() {
+        app_cert_candidates.push(res_dir.join("resources/toolchains/OpenHarmonyApplication.pem"));
+        app_cert_candidates.push(res_dir.join("toolchains/OpenHarmonyApplication.pem"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            app_cert_candidates.push(d.join("../Resources/resources/toolchains/OpenHarmonyApplication.pem"));
+            app_cert_candidates.push(d.join("resources/toolchains/OpenHarmonyApplication.pem"));
+        }
+    }
+    #[cfg(debug_assertions)]
+    app_cert_candidates.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/resources/toolchains/OpenHarmonyApplication.pem"
+    )));
+    app_cert_candidates.push(lib_dir.join("OpenHarmonyApplication.pem"));
+    let app_cert = app_cert_candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| lib_dir.join("OpenHarmonyApplication.pem"));
     let profile_template = lib_dir.join("UnsgnedDebugProfileTemplate.json");
 
     if !java_bin.exists() || !sign_tool.exists() || !keystore.exists() || !profile_template.exists() {

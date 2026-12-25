@@ -1,7 +1,8 @@
 // bun scripts/test_mobile_store.ts
 // Load actual ArkTS business logic without connecting to a device or any network service.
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
@@ -26,6 +27,7 @@ interface Repository {
 
 let live: CatalogRow[] = [];
 let repos: Repository[] = [];
+let kvSettings = new Map<string, string>();
 let writes = 0;
 let failCommit = false;
 const http = {
@@ -43,6 +45,8 @@ const http = {
 };
 const db = {
   listRepos: async () => repos, listStoreApps: async () => live,
+  getSetting: async (k: string, fallback = '') => kvSettings.get(k) ?? fallback,
+  setSetting: async (k: string, v: string) => { kvSettings.set(k, v); },
   replaceRepoApps: async (id: string, rows: CatalogRow[], revision: Repository) => {
     if (failCommit || !repos.includes(revision)) return false;
     writes++;
@@ -51,15 +55,30 @@ const db = {
   }
 };
 const transpiler = new Bun.Transpiler({ loader: 'ts' });
-const files = ['utils/VersionUtil', 'store/StoreRelease', 'store/SourceUpdater', 'store/StoreMaintenance',
-  'store/StoreDownload', 'services/StoreDbService', 'services/DeviceInstallService',
-  'services/IndexWorkflows'];
+const coreCliPath = resolve(import.meta.dir, '../core/build-mac/arkdock_core_cli');
+const hasRealCoreCli = existsSync(coreCliPath);
+const nativeCoreStub = {
+  compareVersions: () => { throw new Error('use fallback'); },
+  isPrereleaseVersion: () => { throw new Error('use fallback'); },
+  matchesExpectedHapVersion: () => { throw new Error('use fallback'); },
+  evaluateReleaseJson: (reqJson: string) => {
+    if (!hasRealCoreCli) throw new Error('use fallback');
+    return execFileSync(coreCliPath, ['eval-release'], { input: reqJson, encoding: 'utf8' }).trim();
+  },
+  inspectHap: () => metadata
+};
+const files = ['utils/VersionUtil', 'native/CoreBridge', 'store/StoreRelease', 'store/UpdateManifest', 'store/SourceUpdater',
+  'store/StoreMaintenance', 'store/StoreDownload', 'services/StoreDbService', 'services/DeviceInstallService',
+  'services/IndexWorkflows', 'services/SelfUpdateService'];
 const body = files.map(f => file(f + '.ets').replace(/^import [\s\S]*?;\n/gm, '')
-  .replace(/^const LOG_.*;$/gm,'').replace(/^export \{.*\}.*$/gm, '').replace(/^export /gm, '')).join('\n');
+  .replace(/^const LOG_.*;$/gm,'').replace(/^export (?:type )?\{.*\}.*$/gm, '').replace(/^export /gm, '')).join('\n');
 let metadata = { ok: true, versionName:'1.1.0', bundleName:'example.app' };
 const api = runInNewContext(transpiler.transformSync(body) +
-  '\n({checkStoreUpdates, refreshStoreCatalog, seedStoreCatalog, githubProject, parseStableRelease, applyInstalledVersionsToApps, mapDbStoreApp, prepareStoreHapForInstall, SourceUpdater, runDownloadAndInspectStoreApp, storeDownloadUrl, matchesStoreSelection})', {
-    http, ArkDockDb: db, CoreBridge: { inspectHap: () => metadata },
+  '\n({checkStoreUpdates, refreshStoreCatalog, refreshStoreCatalogDetailed, seedStoreCatalog, githubProject, parseStableRelease, parseWebReleaseAssets, isUpdateManifestUrl, parseUpdateManifest, fetchUpdateManifest, compareVersions, isNewerVersion, isPrereleaseVersion, matchesExpectedHapVersion, formatDownloadSpeed, formatDownloadSize, applyInstalledVersionsToApps, mapDbStoreApp, prepareStoreHapForInstall, SourceUpdater, runDownloadAndInspectStoreApp, storeDownloadUrl, matchesStoreSelection, parseArkDockPreviewManifest, isSelfUpdateNewer, checkArkDockSelfUpdate})', {
+    http, ArkDockDb: db, arkdockNative: nativeCoreStub,
+    LanPairCrypto: { constantTimeEqual: (a: string, b: string) => a === b },
+    computeFileSha256Hex: async () => '',
+    fs: { accessSync: () => false, mkdirSync: () => {}, unlinkSync: () => {} },
     util: { TextDecoder: { create: () => ({ decodeToString: () => bundled }) } },
     AppStorage: { get: () => ({ resourceManager: { getRawFileContent: async () => new Uint8Array() } }) }
   });
@@ -67,7 +86,7 @@ let passed = 0;
 async function test(title: string, run: () => Promise<void> | void) {
   requests.length = 0;
   routes.clear();
-  live = []; repos = []; writes = 0; failCommit = false;
+  live = []; repos = []; kvSettings.clear(); writes = 0; failCommit = false;
   await run();
   passed++;
   console.log('PASS', title);
@@ -76,6 +95,7 @@ async function test(title: string, run: () => Promise<void> | void) {
 const feed = 'https://catalog.test/source.json';
 const project = 'example/notes';
 const github = 'https://github.com/' + project;
+const webLatest = github + '/releases/latest';
 const latest = 'https://api.github.com/repos/' + project + '/releases/latest';
 const tag = 'v1.1.0';
 const url = github + '/releases/download/' + tag + '/notes-arm64-unsigned.hap';
@@ -90,13 +110,74 @@ function setup(items = [item]) {
   routes.set(feed, JSON.stringify({apps:items}));
   routes.set(latest, JSON.stringify(release));
 }
-await test('built-in catalog is packaged, usable offline and does not replace cached versions', async () => {
-  repos.push({...repo, id:'official-arkdock', url:'local://repo/default-source.json'});
+const OFFICIAL_REMOTE_URL = 'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json';
+await test('official remote catalog failure preserves existing history without downgrading to bundled snapshot', async () => {
+  repos.push({...repo, id:'official-arkdock', url: OFFICIAL_REMOTE_URL});
   await api.seedStoreCatalog();
-  assert.equal(live.length, JSON.parse(bundled).apps.length);
+  const totalBundled = JSON.parse(bundled).apps.length;
+  assert.equal(live.length, totalBundled);
+  assert.equal(requests.length, 0);
   const first = live[0]; first.version = '9.9.0';
-  assert.match(await api.refreshStoreCatalog(noop), /失败/);
-  assert.equal(live[0].version,'9.9.0'); assert.equal(writes,1);
+  // Remote URL fails (offline) -> MUST report failure, MUST NOT call replaceRepoApps, MUST preserve existing history
+  const res = await api.refreshStoreCatalogDetailed(noop);
+  assert.equal(res.ok, false);
+  assert.equal(res.failedCount, 1);
+  assert.match(res.message, /更新失败，已保留历史内容/);
+  assert.equal(writes, 1); // only from seedStoreCatalog, 0 from failed refresh
+  assert.equal(live.length, totalBundled);
+  assert.equal(live[0].version, '9.9.0');
+  assert.deepEqual(requests, [OFFICIAL_REMOTE_URL]);
+});
+await test('official remote catalog pulls live remote updates when online and cold-start seed does not revert it', async () => {
+  repos.push({ ...repo, id: 'official-arkdock', url: OFFICIAL_REMOTE_URL });
+  const parsed = JSON.parse(bundled);
+  parsed.updatedAt = (parsed.updatedAt || 1798112837) + 3600;
+  parsed.apps = [parsed.apps[0], { ...parsed.apps[1], id: 'remote-new-app', name: 'RemoteNewApp', originalBundleName: 'dev.remote.newapp' }];
+  routes.set(OFFICIAL_REMOTE_URL, JSON.stringify(parsed));
+  const msg = await api.refreshStoreCatalog(noop);
+  assert.match(msg, /已更新/);
+  assert.equal(live.length, 2);
+  assert.equal(live.some((r: CatalogRow) => r.id === 'remote-new-app'), true);
+  // Simulate cold start -> seedStoreCatalog() must NOT overwrite newer remote catalog with bundled rawfile
+  writes = 0;
+  await api.seedStoreCatalog();
+  assert.equal(writes, 0);
+  assert.equal(live.length, 2);
+  assert.equal(live.some((r: CatalogRow) => r.id === 'remote-new-app'), true);
+  // If remote subsequently goes offline, refreshing again preserves the 2 remote apps (never reverts to bundled 65)
+  routes.delete(OFFICIAL_REMOTE_URL);
+  const failedAgain = await api.refreshStoreCatalogDetailed(noop);
+  assert.equal(failedAgain.ok, false);
+  assert.equal(writes, 0);
+  assert.equal(live.length, 2);
+  assert.equal(live.some((r: CatalogRow) => r.id === 'remote-new-app'), true);
+});
+await test('ArkDock self-update resolves v2.0.0-rc.3 via versionCode and RC fallback without false up-to-date or downgrade', async () => {
+  const manifestUrl = 'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json';
+  const ghApiUrl = 'https://api.github.com/repos/ba0gu0/ArkDock/releases?per_page=8';
+  const rc3Url = 'https://github.com/ba0gu0/ArkDock/releases/download/v2.0.0-rc.3/arkdock-mobile-unsigned.hap';
+  const sha = 'a'.repeat(64);
+  routes.set(manifestUrl, JSON.stringify({
+    version: '2.0.0-rc.3',
+    mobile: { latest_version: '2.0.0', version_code: 2000003, download_url: rc3Url, sha256: sha }
+  }));
+  routes.set(ghApiUrl, JSON.stringify([
+    { tag_name: 'v2.0.0-rc.3', prerelease: true, draft: false, assets: [{ name: 'arkdock-mobile-unsigned.hap', browser_download_url: rc3Url, size: 28000000 }] }
+  ]));
+  const fromRc2 = await api.checkArkDockSelfUpdate('2.0.0', 2000002);
+  assert.equal(fromRc2.status, 'available');
+  assert.equal(fromRc2.latestVersion, '2.0.0-rc.3');
+  const fromRc3 = await api.checkArkDockSelfUpdate('2.0.0', 2000003);
+  assert.equal(fromRc3.status, 'up_to_date');
+  // Even without preview.json (GitHub API only, versionCode=0 on remote), RC versionCode inference detects rc.2 -> rc.3
+  routes.delete(manifestUrl);
+  const ghOnlyRc2 = await api.checkArkDockSelfUpdate('2.0.0', 2000002);
+  assert.equal(ghOnlyRc2.status, 'available');
+  const ghOnlyRc3 = await api.checkArkDockSelfUpdate('2.0.0', 2000003);
+  assert.equal(ghOnlyRc3.status, 'up_to_date');
+  // Stable 2.0.0 (versionCode 2000100) never downgrades to rc.3
+  const ghOnlyStable = await api.checkArkDockSelfUpdate('2.0.0', 2000100);
+  assert.equal(ghOnlyStable.status, 'up_to_date');
 });
 await test('only a project or latest feed opts into GitHub release discovery', () => {
   assert.equal(api.githubProject(github),project);
@@ -105,13 +186,13 @@ await test('only a project or latest feed opts into GitHub release discovery', (
     assert.equal(api.githubProject(value),'');
   }
 });
-await test('newer release, one lookup per feed and project, no implicit downloads or writes', async () => {
+await test('newer release checks upstream directly without re-fetching source feed, no implicit downloads or writes', async () => {
   const second = {...item, id:'mirror',bundleName:'example.second'};
   setup([item,second]);
   const result = await api.checkStoreUpdates([{...app},{...app,...second}],noop);
   assert.equal(result.apps[0].checkedVersion, '1.1.0'); assert.equal(result.apps[0].checkedUrl,url);
   assert.equal(result.apps[0].hasUpdate,true);
-  assert.deepEqual(requests,[feed,latest]); assert.equal(writes,0);
+  assert.deepEqual(requests,[webLatest,latest]); assert.equal(writes,0);
 });
 for (const installed of ['1.1.0','v1.1.0+build','1.1.0.0','2.0.0','1.10.0']) {
   await test('same or newer installed ' + installed, async () => {
@@ -141,14 +222,14 @@ await test('rate limit, draft, beta tag, ambiguous assets, wrong release and mis
     assert.equal(r.apps[0].hasUpdate,false); assert.equal(r.apps[0].checkedUrl,''); assert.match(r.message,/未核对/);
   }
 });
-await test('fresh manifest checks only its pinned HAP, never upgrades to repository latest',async () => {
+await test('pinned direct HAP in local catalog resolves without fetching remote feed or upgrading to repository latest',async () => {
   setup([{...item,downloadUrl:url}]);
-  const r = await api.checkStoreUpdates([{...app}],noop);
-  assert.equal(r.apps[0].checkedUrl,url); assert.deepEqual(requests,[feed]);
+  const r = await api.checkStoreUpdates([{...app, downloadUrl: url}],noop);
+  assert.equal(r.apps[0].checkedUrl,url); assert.deepEqual(requests,[]);
 });
 await test('local / unsupported links and insecure catalogs are skipped explicitly',async () => {
   setup([{...item,downloadUrl:'file:///local.hap'}]);
-  assert.match((await api.checkStoreUpdates([{...app}],noop)).message,/未核对/);
+  assert.match((await api.checkStoreUpdates([{...app, downloadUrl: 'file:///local.hap'}],noop)).message,/未核对/);
   repos=[{...repo,url:'http://catalog.test/source.json'}];
   assert.match((await api.checkStoreUpdates([{...app}],noop)).apps[0].checkNote,/HTTPS/);
 });
@@ -158,17 +239,25 @@ await test('offline check clears actionable status while preserving cached data'
   assert.match(r.message,/未核对/); assert.equal(r.apps[0].hasUpdate,false);
   assert.equal(writes,0); assert.equal(live[0],item);
 });
-await test('malformed, missing, invalid and duplicate entries cannot erase old catalog',async () => {
+await test('malformed, missing, empty, invalid and duplicate entries cannot erase old catalog',async () => {
   repos=[repo];live=[app];
-  for (const data of ['', '<html>', '{}', '{"message":"error"}', '{"apps":[{}]}', JSON.stringify({apps:[item,item]})]) {
+  for (const data of ['', '<html>', '{}', '{"message":"error"}', '{"schemaVersion":2,"repoName":"Empty","apps":[]}', '{"apps":[{}]}', JSON.stringify({apps:[item,item]})]) {
     routes.set(feed,data); assert.match(await api.refreshStoreCatalog(noop),/失败/);
     assert.equal(writes,0); assert.equal(live[0],app);
   }
 });
-await test('successful refresh persists; disabled sources skipped and partial failure reported',async () => {
+await test('successful refresh persists; disabled sources skipped, single-source refresh works, and partial failure reported',async () => {
   setup(); repos.push({...repo,id:'bad',url:feed+'/bad'},{...repo,id:'off',url:feed+'/off',enabled:false});
   assert.match(await api.refreshStoreCatalog(noop),/1\/2/);
   assert.equal(live[0].version,'1.1.0'); assert.equal(writes,1); assert.equal(requests.length,2);
+  // Single-source refresh targets only the selected repoId
+  requests.length = 0; writes = 0;
+  const single = await api.refreshStoreCatalogDetailed(noop, undefined, 'bad');
+  assert.equal(single.ok, false);
+  assert.equal(single.totalCount, 1);
+  assert.equal(writes, 0);
+  assert.deepEqual(requests, [feed + '/bad']);
+  assert.equal(live[0].version, '1.1.0');
 });
 await test('refresh does not report a write if revision expired or transaction fails', async () => {
   setup();failCommit=true;live=[app];
@@ -178,10 +267,7 @@ await test('matching bundle IDs retain their own repository results', async () =
   setup();
   const second = { ...repo, id: 'second', url: 'https://catalog.test/second.json' };
   repos.push(second);
-  routes.set(second.url, JSON.stringify({ apps: [
-    { ...item, version: '1.0.0', downloadUrl: 'https://catalog.test/notes.hap' }
-  ] }));
-  const other = { ...app, repoId: second.id };
+  const other = { ...app, repoId: second.id, version: '1.0.0', downloadUrl: 'https://catalog.test/notes.hap' };
   const result = await api.checkStoreUpdates([{ ...app }, other], noop);
   assert.equal(result.apps[0].hasUpdate, true);
   assert.equal(result.apps[1].hasUpdate, false);
@@ -190,7 +276,7 @@ await test('a fresh update link replaces a local-only catalog URL for both actio
   setup();
   const entry = { ...app, downloadUrl: 'file:///notes.hap' };
   assert.equal(api.storeDownloadUrl(entry), '');
-  const checked = (await api.checkStoreUpdates([entry], noop)).apps[0];
+  const checked = (await api.checkStoreUpdates([{ ...app }], noop)).apps[0];
   assert.equal(api.storeDownloadUrl(checked), url);
   assert.equal(api.matchesStoreSelection(checked, [checked]), true);
   assert.equal(api.matchesStoreSelection(checked, [{ ...checked, repoId: 'other' }]), false);
@@ -210,5 +296,199 @@ await test('a changed installation invalidates a checked action; never use a mis
     if (!ok) assert.equal(inspected.localPath, '');
   }
   assert.equal(downloadCount, 6);
+  // HarmonyOS app.json5 strips prerelease suffix (e.g. OpenUU tag v0.13.0-exp.6 -> HAP versionName 0.13.0)
+  assert.equal(api.matchesExpectedHapVersion('0.13.0', '0.13.0-exp.6'), true);
+  assert.equal(api.matchesExpectedHapVersion('0.12.0', '0.13.0-exp.6'), false);
+  assert.equal(api.matchesExpectedHapVersion('0.13.0-exp.5', '0.13.0'), false);
+  const preChecked = {
+    ...checked,
+    id: 'openuu',
+    name: 'OpenUU',
+    bundleName: 'ren.onekb.openuu',
+    installedVersion: '0.12.0',
+    checkedVersion: '0.13.0-exp.6',
+    checkedUrl: url,
+    hasUpdate: true
+  };
+  metadata = { ok: true, versionName: '0.13.0', bundleName: 'ren.onekb.openuu' };
+  assert.equal((await api.prepareStoreHapForInstall(preChecked, '/fake', noop, true)).ok, true);
+  metadata = { ok: true, versionName: '0.12.0', bundleName: 'ren.onekb.openuu' };
+  assert.equal((await api.prepareStoreHapForInstall(preChecked, '/fake', noop, true)).ok, false);
+});
+await test('web release discovery succeeds even when api.github.com is rate-limited', async () => {
+  const dshProject = 'ccch1mneyyy/dsh-Go';
+  const dshUrl = 'https://github.com/' + dshProject;
+  const dshTag = 'v2.2.0';
+  const dshHap = dshUrl + '/releases/download/' + dshTag + '/dsh-go-2.2.0-ohos-unsigned.hap';
+  repos.push(repo);
+  routes.set(feed, JSON.stringify({ apps: [{ id: 'dsh-go', name: 'dsh-Go', version: '1.8.2', bundleName: 'ccchimneyyy.dsh.go', downloadUrl: dshUrl }] }));
+  routes.set('https://api.github.com/repos/' + dshProject + '/releases/latest', 'rate-limited');
+  routes.set(dshUrl + '/releases/latest', JSON.stringify({ id: 1, tag_name: dshTag }));
+  routes.set(dshUrl + '/releases/expanded_assets/' + dshTag,
+    `<ul><li><a href="/${dshProject}/releases/download/${dshTag}/dsh-go-2.2.0-ohos-unsigned.hap">hap</a></li><li><a href="/${dshProject}/releases/download/${dshTag}/dsh-go-2.2.0-arm64.apk">apk</a></li></ul>`);
+  const result = await api.checkStoreUpdates([{ id: 'dsh-go', name: 'dsh-Go', version: '1.8.2', bundleName: 'ccchimneyyy.dsh.go', downloadUrl: dshUrl, repoId: 'local', installedVersion: '2.1.2' }], noop);
+  assert.equal(result.apps[0].hasUpdate, true);
+  assert.equal(result.apps[0].checkedVersion, '2.2.0');
+  assert.equal(result.apps[0].checkedUrl, dshHap);
+  assert.equal(requests.includes('https://api.github.com/repos/' + dshProject + '/releases/latest'), false);
+});
+await test('download speed and size formatting produces clean numeric labels', () => {
+  assert.equal(api.formatDownloadSpeed(0), '0 KB/s');
+  assert.equal(api.formatDownloadSpeed(512), '512 B/s');
+  assert.equal(api.formatDownloadSpeed(256 * 1024), '256 KB/s');
+  assert.equal(api.formatDownloadSpeed(3.5 * 1024 * 1024), '3.5 MB/s');
+  assert.equal(api.formatDownloadSize(50 * 1048576, 100 * 1048576), '50.0 / 100.0 MB');
+  assert.equal(api.formatDownloadSize(12.5 * 1048576, 0), '12.5 MB');
+});
+await test('catalog refresh and installed update check are fully decoupled across separate user actions', async () => {
+  const added = { ...item, id: 'added', name: 'Added App', bundleName: 'example.added', version: '2.0.0', downloadUrl: url };
+  setup([item, added]);
+  live = [{ ...item, repoId: 'local', version: '1.0.0' }];
+  // 1. User refreshes catalog in Repo Config -> only fetches feed, updates DB
+  const refreshRes = await api.refreshStoreCatalogDetailed(noop);
+  assert.equal(refreshRes.ok, true);
+  assert.equal(writes, 1);
+  assert.equal(live.length, 2);
+  assert.deepEqual(requests, [feed]);
+
+  // 2. User checks updates in Store -> makes ZERO requests to feed, only probes upstream GitHub Release
+  requests.length = 0; writes = 0;
+  const installed = new Map([[item.bundleName, '1.0.0'], [added.bundleName, '1.5.0']]);
+  const mapped = live.map((row: CatalogRow) => api.mapDbStoreApp(row, new Map([['local', 'Local']]), installed));
+  const checkRes = await api.checkStoreUpdates(mapped, noop);
+  assert.equal(writes, 0);
+  assert.equal(checkRes.apps[0].hasUpdate, true);
+  assert.equal(checkRes.apps[0].checkedVersion, '1.1.0');
+  assert.equal(checkRes.apps[1].hasUpdate, true);
+  assert.equal(checkRes.apps[1].checkedVersion, '2.0.0');
+  assert.equal(requests.includes(feed), false);
+});
+await test('offline catalog refresh preserves existing catalog apps and never clears history', async () => {
+  setup([item]);
+  const fresh = await api.refreshStoreCatalogDetailed(noop);
+  assert.equal(fresh.ok, true);
+  assert.equal(writes, 1);
+  assert.equal(live.length, 1);
+
+  requests.length = 0;
+  routes.clear();
+  writes = 0;
+  const offline = await api.refreshStoreCatalogDetailed(noop);
+  assert.equal(writes, 0);
+  assert.equal(offline.ok, false);
+  assert.equal(offline.failedCount, 1);
+  assert.equal(live.length, 1);
+  assert.match(offline.message, /更新失败，已保留历史内容/);
+});
+await test('prerelease versions v2.0.0-rc1 -> v2.0.0-rc.2 -> v2.0.0 compare and resolve updates cleanly', async () => {
+  assert.equal(api.isPrereleaseVersion('v2.0.0-rc1'), true);
+  assert.equal(api.isPrereleaseVersion('v2.0.0-rc.2'), true);
+  assert.equal(api.isPrereleaseVersion('2.0.0'), false);
+  assert.equal(api.isNewerVersion('v2.0.0-rc2', 'v2.0.0-rc1'), true);
+  assert.equal(api.isNewerVersion('v2.0.0-rc.2', 'v2.0.0-rc1'), true);
+  assert.equal(api.isNewerVersion('v2.0.0-rc1', 'v2.0.0-rc.1'), false);
+  assert.equal(api.isNewerVersion('v2.0.0', 'v2.0.0-rc.2'), true);
+  assert.equal(api.isNewerVersion('v2.0.0-rc.2', 'v2.0.0'), false);
+
+  const rcRepo = 'owner/rc-demo';
+  const rcGh = 'https://github.com/' + rcRepo;
+  const rc2Hap = rcGh + '/releases/download/v2.0.0-rc.2/demo-2.0.0-rc.2-unsigned.hap';
+  repos.push(repo);
+  routes.set(feed, JSON.stringify({
+    apps: [{ id: 'rc-demo', name: 'RC Demo', version: '2.0.0-rc.1', bundleName: 'demo.rc.app', updateUrl: rcGh }]
+  }));
+  routes.set('https://api.github.com/repos/' + rcRepo + '/releases?per_page=10', JSON.stringify([
+    { tag_name: 'v2.0.0-rc.2', prerelease: true, draft: false, assets: [{ name: 'demo-2.0.0-rc.2-unsigned.hap', browser_download_url: rc2Hap, size: 1048576 }] },
+    { tag_name: 'v2.0.0-rc1', prerelease: true, draft: false, assets: [{ name: 'demo-2.0.0-rc1-unsigned.hap', browser_download_url: rcGh + '/releases/download/v2.0.0-rc1/demo-2.0.0-rc1-unsigned.hap' }] }
+  ]));
+  const res = await api.checkStoreUpdates([
+    { id: 'rc-demo', name: 'RC Demo', version: '2.0.0-rc.1', bundleName: 'demo.rc.app', downloadUrl: rcGh, repoId: 'local', installedVersion: '2.0.0-rc1' }
+  ], noop);
+  assert.equal(res.apps[0].hasUpdate, true);
+  assert.equal(res.apps[0].checkedVersion, '2.0.0-rc.2');
+  assert.equal(res.apps[0].checkedUrl, rc2Hap);
+});
+await test('source configured with update.json resolves ohos hap directly and handles apk-only dsh-Go fallback', async () => {
+  const manifestUrl = 'https://github.com/owner/tool/releases/latest/download/update.json';
+  assert.equal(api.isUpdateManifestUrl(manifestUrl), true);
+  repos.push(repo);
+  routes.set(feed, JSON.stringify({
+    apps: [{ id: 'tool', name: 'Tool', version: '2.0.0-rc1', bundleName: 'owner.tool.app', updateUrl: manifestUrl }]
+  }));
+  routes.set(manifestUrl, JSON.stringify({
+    schema: 1,
+    version: '2.0.0-rc.2',
+    tag: 'v2.0.0-rc.2',
+    page: 'https://github.com/owner/tool/releases/tag/v2.0.0-rc.2',
+    assets: {
+      arm64: { name: 'tool-2.0.0-rc.2-arm64.apk', size: 1000 },
+      ohos: { name: 'tool-2.0.0-rc.2-ohos-unsigned.hap', size: 5242880 }
+    }
+  }));
+  const direct = await api.checkStoreUpdates([
+    { id: 'tool', name: 'Tool', version: '2.0.0-rc1', bundleName: 'owner.tool.app', downloadUrl: manifestUrl, repoId: 'local', installedVersion: '2.0.0-rc1' }
+  ], noop);
+  assert.equal(direct.apps[0].hasUpdate, true);
+  assert.equal(direct.apps[0].checkedVersion, '2.0.0-rc.2');
+  assert.equal(direct.apps[0].checkedUrl, 'https://github.com/owner/tool/releases/download/v2.0.0-rc.2/tool-2.0.0-rc.2-ohos-unsigned.hap');
+
+  // dsh-Go style: latest update.json (v2.3.3) only has apk -> falls back to v2.3.0 GitHub Release containing ohos .hap
+  requests.length = 0; routes.clear(); repos = [repo];
+  const dshManifest = 'https://github.com/ccch1mneyyy/dsh-Go/releases/latest/download/update.json';
+  const dshHap230 = 'https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.0/dsh-go-2.3.0-ohos-unsigned.hap';
+  routes.set(feed, JSON.stringify({
+    apps: [{ id: 'dsh-go', name: 'dsh-Go', version: '2.2.0', bundleName: 'ccchimneyyy.dsh.go', updateJsonUrl: dshManifest }]
+  }));
+  routes.set(dshManifest, JSON.stringify({
+    schema: 1,
+    version: '2.3.3+12231739',
+    tag: 'v2.3.3',
+    page: 'https://github.com/ccch1mneyyy/dsh-Go/releases/tag/v2.3.3',
+    assets: { arm64: { name: 'dsh-go-2.3.3-arm64.apk', size: 292922234 } }
+  }));
+  routes.set('https://api.github.com/repos/ccch1mneyyy/dsh-Go/releases/latest', JSON.stringify({
+    tag_name: 'v2.3.3', prerelease: false, draft: false,
+    assets: [{ name: 'dsh-go-2.3.3-arm64.apk', browser_download_url: 'https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk' }]
+  }));
+  routes.set('https://api.github.com/repos/ccch1mneyyy/dsh-Go/releases?per_page=10', JSON.stringify([
+    { tag_name: 'v2.3.3', prerelease: false, draft: false, assets: [{ name: 'dsh-go-2.3.3-arm64.apk', browser_download_url: 'https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.3/dsh-go-2.3.3-arm64.apk' }] },
+    { tag_name: 'v2.3.0', prerelease: false, draft: false, assets: [{ name: 'dsh-go-2.3.0-ohos-unsigned.hap', browser_download_url: dshHap230, size: 125000000 }] }
+  ]));
+  const dshRes = await api.checkStoreUpdates([
+    { id: 'dsh-go', name: 'dsh-Go', version: '2.2.0', bundleName: 'ccchimneyyy.dsh.go', downloadUrl: dshManifest, repoId: 'local', installedVersion: '2.2.0' }
+  ], noop);
+  assert.equal(dshRes.apps[0].hasUpdate, true);
+  assert.equal(dshRes.apps[0].checkedVersion, '2.3.0');
+  assert.equal(dshRes.apps[0].checkedUrl, dshHap230);
+  // When already on 2.3.0 (latest HAP), checkNote surfaces upstream 2.3.3 without falsely flagging hasUpdate
+  const dshUpToDate = await api.checkStoreUpdates([
+    { id: 'dsh-go', name: 'dsh-Go', version: '2.3.0', bundleName: 'ccchimneyyy.dsh.go', downloadUrl: dshManifest, repoId: 'local', installedVersion: '2.3.0' }
+  ], noop);
+  assert.equal(dshUpToDate.apps[0].hasUpdate, false);
+  assert.match(dshUpToDate.apps[0].checkNote, /上游已发 v2\.3\.3（暂无 \.hap）/);
+});
+await test('checkStoreUpdates on builtin official repo never fetches remote catalog and only checks installed apps on GitHub', async () => {
+  repos.push({ ...repo, id: 'official-arkdock', url: OFFICIAL_REMOTE_URL });
+  await api.seedStoreCatalog();
+  const bundledApps = JSON.parse(bundled).apps;
+  const target = bundledApps.find((a: { id: string }) => a.id === 'orcanext');
+  assert.ok(target);
+  const orcaGh = 'https://github.com/' + target.sourceRepo;
+  const orcaHap = orcaGh + '/releases/download/v0.3.0/OrcaNext-0.3.0-unsigned.hap';
+  routes.set(orcaGh + '/releases/latest', JSON.stringify({ id: 2, tag_name: 'v0.3.0' }));
+  routes.set(orcaGh + '/releases/expanded_assets/v0.3.0',
+    `<ul><li><a href="/${target.sourceRepo}/releases/download/v0.3.0/OrcaNext-0.3.0-unsigned.hap">hap</a></li></ul>`);
+  const installed = new Map([[target.originalBundleName, '0.2.7']]);
+  const mapped = live.map((row: CatalogRow) => api.mapDbStoreApp(row, new Map([['official-arkdock', '官方源']]), installed));
+  const res = await api.checkStoreUpdates(mapped, noop);
+  assert.equal(res.apps.length, bundledApps.length);
+  const checkedOrca = res.apps.find((a: { id: string }) => a.id === 'orcanext');
+  assert.equal(checkedOrca.hasUpdate, true);
+  assert.equal(checkedOrca.checkedVersion, '0.3.0');
+  assert.equal(checkedOrca.checkedUrl, orcaHap);
+  // 0 requests to OFFICIAL_REMOTE_URL, only 2 requests for the 1 installed app (0 for the other 64 uninstalled apps!)
+  assert.equal(requests.includes(OFFICIAL_REMOTE_URL), false);
+  assert.equal(requests.every((u: string) => u.includes(target.sourceRepo)), true);
+  assert.equal(requests.length, 2);
 });
 console.log(passed,'mobile store regression cases passed');

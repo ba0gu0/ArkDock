@@ -36,6 +36,7 @@ const manifest = {
   ])),
   mobile: {
     latest_version: mobile.app.versionName,
+    version_code: mobile.app.versionCode,
     download_url: base + hap,
     sha256: hash(hap),
   },

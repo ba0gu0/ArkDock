@@ -186,7 +186,9 @@ std::optional<SourceManifest> SourceParser::parseManifestJson(
     a.summary = findStr(obj, "summary").value_or("");
     a.sourceRepo = findStr(obj, "sourceRepo").value_or("");
     a.sourceUrl = findStr(obj, "sourceUrl").value_or("");
-    a.updateUrl = findStr(obj, "updateUrl").value_or("");
+    a.updateUrl = findStr(obj, "updateJsonUrl")
+                      .value_or(findStr(obj, "updateManifestUrl")
+                                    .value_or(findStr(obj, "updateUrl").value_or("")));
     a.license = findStr(obj, "license").value_or("");
     a.versionName = findStr(obj, "versionName").value_or("");
     a.versionCode = findInt(obj, "versionCode", 0);

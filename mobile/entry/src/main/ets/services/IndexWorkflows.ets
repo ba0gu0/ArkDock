@@ -7,6 +7,7 @@ import { ArkDockDb, DbLocalSignRecord } from '../storage/ArkDockDb';
 import { HapPicker } from '../local/HapPicker';
 import { DevEcoOAuthService } from '../provision/DevEcoOAuthService';
 import { CertSlot, QueueItem, StoreApp } from '../model/UiModels';
+import { HapDownloadProgress } from '../store/SourceUpdater';
 import { CollisionCheckResult, prepareStoreHapForInstall } from './DeviceInstallService';
 
 export interface OAuthLoginOutcome {
@@ -99,13 +100,15 @@ export async function runHuaweiOAuthLogin(
 
 export async function runDownloadAndInspectStoreApp(
   app: StoreApp,
-  filesDir: string
+  filesDir: string,
+  onStage?: (text: string) => void,
+  onProgress?: (progress: HapDownloadProgress) => void
 ): Promise<DownloadInspectOutcome> {
   const empty: DownloadInspectOutcome = {
     ok: false, localPath: '', meta: null, coexistBundle: '', toast: '应用沙箱目录未就绪'
   };
   if (!filesDir) return empty;
-  const result = await prepareStoreHapForInstall(app, filesDir, () => {}, false);
+  const result = await prepareStoreHapForInstall(app, filesDir, onStage ?? (() => {}), false, onProgress);
   if (!result.ok || !result.meta) {
     empty.toast = result.error;
     return empty;

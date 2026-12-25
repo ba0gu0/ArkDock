@@ -18,13 +18,15 @@ import {
   onBootstrapProgress,
   onFileDrop,
   onInstallProgress,
+  onLanQrBeacon,
   refreshAccountProfile,
   scanLanPeers,
 } from "../api";
-import { applySessionSummary, applyThemePref, isModalBusy, requestRender, state } from "../state";
+import { applySessionSummary, applyThemePref, isModalBusy, requestOverlayRender, requestRender, state } from "../state";
 import { setTaskStatus, showToast } from "../ui/widgets";
 import { checkForDesktopUpdate } from "./appUpdater";
 import { loadAgcCloudData, runInspectLocalHap, syncCurrentDeviceAppsAndRefresh } from "./installFlow";
+import { initiateLanPinPair } from "./wirelessActions";
 
 export function registerGlobalListeners(): void {
   window.addEventListener("keydown", (e) => {
@@ -41,12 +43,12 @@ export function registerGlobalListeners(): void {
     }
     if (state.lanPinPair && !state.lanPinPair.busy) {
       state.lanPinPair = null;
-      requestRender();
+      requestOverlayRender();
       return;
     }
     if (state.installTask && state.installTask.status !== "running") {
       state.installTask = null;
-      requestRender();
+      requestOverlayRender();
       return;
     }
     if (state.activeModal !== null || state.drawerAppId !== null) {
@@ -57,7 +59,7 @@ export function registerGlobalListeners(): void {
       state.activeModal = null;
       state.pendingConfirm = null;
       state.drawerAppId = null;
-      requestRender();
+      requestOverlayRender();
     }
   });
 
@@ -112,7 +114,7 @@ export function subscribeBackendEvents(): void {
       ev.pct,
       ev.status === "done"
     );
-    requestRender();
+    requestOverlayRender();
   });
 
   void onFileDrop((ev) => {
@@ -138,6 +140,41 @@ export function subscribeBackendEvents(): void {
     } else if (ev.paths.length > 0 && state.tab === "localsign") {
       showToast("请拖入 .hap 格式的鸿蒙安装包");
       requestRender();
+    }
+  });
+
+  void onLanQrBeacon((ev) => {
+    state.showQrModal = false;
+    void Promise.allSettled([getLanSyncStatus(), listKnownDevices()]).then(([lanRes, knownRes]) => {
+      if (lanRes.status === "fulfilled") state.lanStatus = lanRes.value;
+      if (knownRes.status === "fulfilled") state.knownDevices = knownRes.value;
+      requestRender();
+    });
+    if (ev.alreadyPaired) {
+      const msg = `已识别已配对设备 ${ev.model}（${ev.ip}），局域网已直接重连（无需重新配对）`;
+      if (!state.bootstrapLogs.includes(`[扫码重连] ${msg}`)) {
+        state.bootstrapLogs = [...state.bootstrapLogs, `[扫码重连] ${msg}`];
+      }
+      setTaskStatus("已自动重连已配对设备", `${ev.model} · ${ev.ip}`, 100, true);
+      showToast(msg);
+      requestRender();
+      return;
+    }
+    const logLine = `[扫码连接] 发现未配对设备 ${ev.model}（${ev.ip}:${ev.port}），自动发起 6 位配对码验证`;
+    if (!state.bootstrapLogs.includes(logLine)) {
+      state.bootstrapLogs = [...state.bootstrapLogs, logLine];
+    }
+    requestRender();
+    if (ev.ip && ev.ip !== "127.0.0.1") {
+      void initiateLanPinPair({
+        peerIp: ev.ip,
+        peerPort: ev.port || 18997,
+        deviceUdid: ev.deviceUdid,
+        model: ev.model,
+        autoFromQr: true,
+      });
+    } else {
+      showToast(`已通过调试转发通道发现 ${ev.model}，可直接点击「立即同步」`);
     }
   });
 }

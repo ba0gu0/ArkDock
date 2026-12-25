@@ -18,6 +18,8 @@ export struct DashboardTabView {
   @Prop updatableCount: number = 0;
   @Prop busyScanManaged: boolean = false;
   @Prop busyBatchRenew: boolean = false;
+  @StorageProp('navBarBottom') navBarBottom: number = 0;
+  @StorageProp('isWideLayout') isWideLayout: boolean = false;
 
   onOpenHdcdConfig: () => void = () => {};
   onOpenRenewSheet: () => void = () => {};
@@ -93,8 +95,9 @@ export struct DashboardTabView {
           Text(this.debugStatus()).fontSize(13).fontColor($r('app.color.on_hero'))
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
-        Button(this.hdcdOnline ? $r('app.string.home_manage') : $r('app.string.home_setup'))
+        Button(this.hdcdOnline ? $r('app.string.home_manage') : $r('app.string.home_setup'), { type: ButtonType.Normal })
           .height(40)
+          .borderRadius(10)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.primary_fill'))
@@ -136,8 +139,9 @@ export struct DashboardTabView {
       .accessibilityGroup(true)
       .onClick(() => { this.onOpenDesktopSync(); })
 
-      Button(this.pcOnline ? $r('app.string.home_manage') : $r('app.string.home_scan_qr'))
+      Button(this.pcOnline ? $r('app.string.home_manage') : $r('app.string.home_scan_qr'), { type: ButtonType.Normal })
         .height(40)
+        .borderRadius(10)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
         .backgroundColor($r('app.color.brand_soft'))
@@ -169,21 +173,23 @@ export struct DashboardTabView {
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           Button(this.busyBatchRenew ? $r('app.string.home_processing') :
-            (this.queueCount > 0 ? $r('app.string.home_review') : $r('app.string.home_renew')))
+            (this.queueCount > 0 ? $r('app.string.home_review') : $r('app.string.home_renew')), { type: ButtonType.Normal })
             .fontSize(13)
             .height(40)
+            .borderRadius(10)
             .enabled(!this.busyBatchRenew)
             .backgroundColor($r('app.color.primary_fill'))
             .fontColor(Color.White)
             .onClick(() => { this.onOpenRenewSheet(); })
         }.width('100%')
       }
-      if (this.updatableCount > 0) {
+      if (this.hdcdOnline && this.updatableCount > 0) {
         Row({ space: 8 }) {
           Text($r('app.string.home_updates', this.updatableCount))
             .fontSize(14).fontColor($r('app.color.text_primary')).layoutWeight(1)
-          Button($r('app.string.home_show_updates'))
+          Button($r('app.string.home_show_updates'), { type: ButtonType.Normal })
             .height(40)
+            .borderRadius(10)
             .fontSize(13)
             .backgroundColor($r('app.color.brand_soft'))
             .fontColor($r('app.color.brand'))
@@ -213,7 +219,7 @@ export struct DashboardTabView {
     .layoutWeight(1)
     .height(62)
     .padding({ left: 8, right: 8 })
-    .borderRadius(18)
+    .borderRadius(12)
     .enabled(enabled)
     .backgroundColor($r('app.color.bg_card'))
     .onClick(() => { action(); })
@@ -231,8 +237,9 @@ export struct DashboardTabView {
         .lineHeight(20)
         .textAlign(TextAlign.Center)
         .fontColor($r('app.color.text_secondary'))
-      Button($r('app.string.home_store'))
+      Button($r('app.string.home_store'), { type: ButtonType.Normal })
         .height(42)
+        .borderRadius(10)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
         .margin({ top: 6 })
@@ -340,7 +347,7 @@ export struct DashboardTabView {
       Column({ space: 12 }) {
         this.DeviceCard()
         this.DesktopRow()
-        if (this.queueCount > 0 || this.expiringCount > 0 || this.updatableCount > 0) {
+        if (this.queueCount > 0 || this.expiringCount > 0 || (this.hdcdOnline && this.updatableCount > 0)) {
           this.PendingActions()
         }
         Row({ space: 12 }) {
@@ -354,7 +361,7 @@ export struct DashboardTabView {
       }
       .width('100%')
       .constraintSize({ maxWidth: 800 })
-      .padding({ left: 16, right: 16, top: 6, bottom: 12 })
+      .padding({ left: 16, right: 16, top: 6, bottom: this.isWideLayout ? 16 : 92 + Math.max(10, this.navBarBottom) })
     }
     .width('100%')
     .layoutWeight(1)

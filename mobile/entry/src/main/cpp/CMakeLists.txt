@@ -9,6 +9,7 @@ set(ARKDOCK_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../core")
 add_library(arkdock_mobile SHARED
   napi_bridge.cpp
   ${ARKDOCK_CORE_DIR}/src/renew/renew_policy.cpp
+  ${ARKDOCK_CORE_DIR}/src/repo/release_policy.cpp
   ${ARKDOCK_CORE_DIR}/src/vault/registry_store.cpp
   ${ARKDOCK_CORE_DIR}/src/signer/hap_inspector.cpp
   ${ARKDOCK_CORE_DIR}/src/signer/hap_rewriter.cpp

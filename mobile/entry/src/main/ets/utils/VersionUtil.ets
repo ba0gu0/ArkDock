@@ -156,6 +156,27 @@ export function compareVersions(a: string, b: string): number {
   return pa.prerelease.length > pb.prerelease.length ? 1 : -1;
 }
 
+export function isPrereleaseVersion(ver: string): boolean {
+  const parsed = parseSemver(ver);
+  return parsed.hasDigits && parsed.prerelease.length > 0;
+}
+
+export function matchesExpectedHapVersion(hapVer: string, expectedVer: string): boolean {
+  if (compareVersions(hapVer, expectedVer) === 0) {
+    return true;
+  }
+  // 鸿蒙 app.json5 不允许 versionName 含 -rc.3 / -exp.6 等预发布后缀，允许纯数字核心段与预发布标签匹配
+  if (isPrereleaseVersion(expectedVer) && !isPrereleaseVersion(hapVer)) {
+    const pHap = parseSemver(hapVer);
+    const pExp = parseSemver(expectedVer);
+    if (!pHap.hasDigits || !pExp.hasDigits) {
+      return false;
+    }
+    return compareVersions(pHap.core.join('.'), pExp.core.join('.')) === 0;
+  }
+  return false;
+}
+
 export function isNewerVersion(remoteVer: string, installedVer: string): boolean {
   const r = normalizeVersionStr(remoteVer);
   const l = normalizeVersionStr(installedVer);

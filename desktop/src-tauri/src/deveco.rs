@@ -2,6 +2,7 @@ use crate::agc;
 use crate::storage::{self, LocalCertMapping, LocalSessionSummary};
 use deveco_cert_extractor::{
     decrypt_bundle, discover_all_deveco_configs, discover_in_project_dir, verify_p12_unlock,
+    DecryptedSigningBundle, P12VerifyResult,
 };
 use serde::Serialize;
 use std::fs;
@@ -165,14 +166,9 @@ fn find_importable_session_file(ide_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn read_session_user_name(path: &Path) -> String {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return String::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return String::new();
-    };
-    v.get("userName")
-        .and_then(|x| x.as_str())
+    let Ok(raw) = fs::read_to_string(path) else { return String::new(); };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return String::new(); };
+    v.get("userName").and_then(|x| x.as_str())
         .or_else(|| v.get("displayName").and_then(|x| x.as_str()))
         .or_else(|| v.get("userId").and_then(|x| x.as_str()))
         .unwrap_or("")
@@ -180,23 +176,35 @@ fn read_session_user_name(path: &Path) -> String {
 }
 
 /// 扫描本机 DevEco Studio 的 OAuth 账号环境与全部工程签名证书配置
+fn verify_p12_unlock_native(bundle: &DecryptedSigningBundle) -> P12VerifyResult {
+    if !bundle.store_file.is_file() {
+        return P12VerifyResult { unlocked: false, verifier: "none".into(), detail: format!("p12 文件不存在: {}", bundle.store_file.display()) };
+    }
+    if let Some(cli) = storage::resolve_core_cli() {
+        let p12 = bundle.store_file.to_string_lossy().to_string();
+        if let Ok(out) = crate::hdc::run_cmd_with_timeout(&cli, &["verify-p12", &p12, &bundle.store_password], std::time::Duration::from_secs(10)) {
+            if out.status.success() {
+                let fp = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
+                    .and_then(|v| v.get("pubKeySha256").and_then(|s| s.as_str()).map(String::from))
+                    .unwrap_or_else(|| "PKCS12 unlocked".to_string());
+                return P12VerifyResult { unlocked: true, verifier: "arkdock-core-cli".into(), detail: fp };
+            }
+            let err = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("ERR:").trim().to_string();
+            return P12VerifyResult { unlocked: false, verifier: "arkdock-core-cli".into(), detail: err };
+        }
+    }
+    verify_p12_unlock(bundle)
+}
+
 pub fn scan_deveco_studio() -> DevecoScanResult {
     let ide = find_latest_deveco_dir();
     let (ide_detected, ide_version, country_code, deveco_user_id, ide_path_opt) = match ide {
-        Some((ver, path)) => {
-            let cc = extract_country_region(&path);
-            let uid = extract_deveco_user_id(&path);
-            (true, ver, cc, uid, Some(path))
-        }
+        Some((ver, path)) => (true, ver, extract_country_region(&path), extract_deveco_user_id(&path), Some(path)),
         None => (false, String::new(), "CN".to_string(), String::new(), None),
     };
-
     let session_file = find_importable_session_file(ide_path_opt.as_deref());
     let (has_session_file, session_path, session_user_name) = match session_file {
-        Some(p) => {
-            let uname = read_session_user_name(&p);
-            (true, p.to_string_lossy().to_string(), uname)
-        }
+        Some(p) => (true, p.to_string_lossy().to_string(), read_session_user_name(&p)),
         None => (false, String::new(), String::new()),
     };
 
@@ -231,7 +239,7 @@ pub fn scan_deveco_studio() -> DevecoScanResult {
     for cfg in raw_configs {
         match decrypt_bundle(&cfg) {
             Ok(bundle) => {
-                let verify = verify_p12_unlock(&bundle);
+                let verify = verify_p12_unlock_native(&bundle);
                 certs.push(DevecoCertCandidate {
                     project_name: bundle.project_name,
                     project_dir: bundle.project_dir.to_string_lossy().to_string(),
@@ -354,7 +362,7 @@ pub fn import_deveco_cert(
         .ok_or_else(|| format!("未在 {} 中找到名为 {} 的签名配置", dir.display(), config_name))?;
 
     let bundle = decrypt_bundle(&selected)?;
-    let verify = verify_p12_unlock(&bundle);
+    let verify = verify_p12_unlock_native(&bundle);
     if !verify.unlocked {
         return Err(format!("DevEco .p12 密码校验未通过: {}", verify.detail));
     }

@@ -2,6 +2,7 @@ import { bundleManager } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { LanPairCrypto } from './LanPairCrypto';
 
 const LOG_DOMAIN = 0x0A3D;
 const LOG_TAG = 'ArkDockSyncClient';
@@ -35,6 +36,9 @@ export interface SyncStoreAppItem {
   sizeLabel?: string;
   category?: string;
   description?: string;
+  iconUrl?: string;
+  highlights?: Array<string>;
+  screenshots?: Array<string>;
   downloadUrl?: string;
   sourceType?: string;
 }
@@ -279,6 +283,7 @@ export async function probeFirstReachableDesktop(
 
 export interface SelfSignatureIdentity {
   versionName: string;
+  versionCode: number;
   appIdentifier: string;
   fingerprint: string;
   appId: string;
@@ -291,19 +296,24 @@ export function getSelfSignatureIdentity(): SelfSignatureIdentity {
     );
     return {
       versionName: info.versionName || '2.0.0',
+      versionCode: info.versionCode || 0,
       appIdentifier: info.signatureInfo?.appIdentifier || '',
       fingerprint: info.signatureInfo?.fingerprint || '',
       appId: info.signatureInfo?.appId || ''
     };
   } catch (err) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'getSelfSignatureIdentity failed: %{public}s', String(err));
-    return { versionName: '2.0.0', appIdentifier: '', fingerprint: '', appId: '' };
+    return { versionName: '2.0.0', versionCode: 0, appIdentifier: '', fingerprint: '', appId: '' };
   }
 }
 
 export interface BeaconRegisterResult {
   ok: boolean;
   error: string;
+  alreadyPaired: boolean;
+  mutualVerified: boolean;
+  pcIp: string;
+  pcPort: number;
 }
 
 interface BeaconPayload {
@@ -311,8 +321,11 @@ interface BeaconPayload {
   model: string;
   port: number;
   appVersion: string;
+  appVersionCode: number;
   source: string;
   qrToken?: string;
+  hasLanPairKey?: boolean;
+  pairProofHex?: string;
 }
 
 export async function registerPhoneBeacon(
@@ -321,23 +334,37 @@ export async function registerPhoneBeacon(
   deviceUdid: string,
   model: string,
   phoneListenPort: number = 18997,
-  qrToken: string = ''
+  qrToken: string = '',
+  lanPairKey: string = ''
 ): Promise<BeaconRegisterResult> {
   const cleanIp = hostIp.trim();
-  if (!cleanIp || port <= 0 || port > 65535 || !deviceUdid.trim()) {
-    return { ok: false, error: '无效的电脑地址或设备 UDID' };
+  const cleanUdid = deviceUdid.trim();
+  if (!cleanIp || port <= 0 || port > 65535 || !cleanUdid) {
+    return { ok: false, error: '无效的电脑地址或设备 UDID', alreadyPaired: false, mutualVerified: false, pcIp: '', pcPort: 0 };
   }
   const selfId = getSelfSignatureIdentity();
   const cleanToken = qrToken.trim();
+  const cleanKey = lanPairKey.trim();
+  let pairProofHex: string | undefined = undefined;
+  if (cleanToken.length > 0 && cleanKey.length === 64) {
+    try {
+      pairProofHex = await LanPairCrypto.computeQrReconnectHmac(cleanKey, cleanUdid, cleanToken);
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'computeQrReconnectHmac failed: %{public}s', String(err));
+    }
+  }
   const req = http.createHttp();
   try {
     const payload: BeaconPayload = {
-      deviceUdid: deviceUdid.trim(),
+      deviceUdid: cleanUdid,
       model: model || 'HarmonyOS Device',
       port: phoneListenPort,
       appVersion: selfId.versionName,
+      appVersionCode: selfId.versionCode,
       source: cleanToken.length > 0 ? 'qr' : 'lan',
-      qrToken: cleanToken.length > 0 ? cleanToken : undefined
+      qrToken: cleanToken.length > 0 ? cleanToken : undefined,
+      hasLanPairKey: cleanKey.length === 64,
+      pairProofHex
     };
     const resp = await req.request(`http://${cleanIp}:${port}/api/beacon`, {
       method: http.RequestMethod.POST,
@@ -348,7 +375,29 @@ export async function registerPhoneBeacon(
       expectDataType: http.HttpDataType.STRING
     });
     if (resp.responseCode >= 200 && resp.responseCode < 300) {
-      return { ok: true, error: '' };
+      let alreadyPaired = false;
+      let pcProofHex = '';
+      let pcIp = cleanIp;
+      let pcPort = port;
+      try {
+        const body = JSON.parse(String(resp.result ?? '{}')) as Record<string, Object>;
+        alreadyPaired = Boolean(body['alreadyPaired']);
+        pcProofHex = body['pcProofHex'] ? String(body['pcProofHex']).trim() : '';
+        if (body['pcIp']) pcIp = String(body['pcIp']).trim() || cleanIp;
+        if (body['pcPort']) pcPort = Number(body['pcPort']) || port;
+      } catch (parseErr) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'parse beacon ok body failed: %{public}s', String(parseErr));
+      }
+      let mutualVerified = false;
+      if (alreadyPaired && cleanToken.length > 0 && cleanKey.length === 64 && pcProofHex.length === 64) {
+        try {
+          const expectedPcProof = await LanPairCrypto.computeQrPcProofHmac(cleanKey, cleanUdid, cleanToken);
+          mutualVerified = LanPairCrypto.constantTimeEqual(expectedPcProof, pcProofHex.toLowerCase());
+        } catch (verifyErr) {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'verify pcProofHex failed: %{public}s', String(verifyErr));
+        }
+      }
+      return { ok: true, error: '', alreadyPaired, mutualVerified, pcIp, pcPort };
     }
     let errMsg = `HTTP ${resp.responseCode}`;
     try {
@@ -359,10 +408,10 @@ export async function registerPhoneBeacon(
     } catch (parseErr) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'parse beacon error body failed: %{public}s', String(parseErr));
     }
-    return { ok: false, error: errMsg };
+    return { ok: false, error: errMsg, alreadyPaired: false, mutualVerified: false, pcIp: '', pcPort: 0 };
   } catch (err) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'registerPhoneBeacon failed: %{public}s', String(err));
-    return { ok: false, error: String(err) };
+    return { ok: false, error: String(err), alreadyPaired: false, mutualVerified: false, pcIp: '', pcPort: 0 };
   } finally {
     req.destroy();
   }

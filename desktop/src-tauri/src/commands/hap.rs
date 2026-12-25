@@ -89,29 +89,23 @@ fn inspect_hap_via_core_cli(hap: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
 }
 
-#[cfg(unix)]
-fn read_module_json_via_unzip(hap: &Path) -> Option<serde_json::Value> {
-    let unzip = if Path::new("/usr/bin/unzip").exists() {
-        PathBuf::from("/usr/bin/unzip")
-    } else {
-        PathBuf::from("unzip")
-    };
-    let hap_s = hap.to_string_lossy().to_string();
-    let out = hdc::run_cmd_with_timeout(
-        &unzip,
-        &["-p", &hap_s, "module.json"],
-        std::time::Duration::from_secs(10),
-    )
-    .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
+fn read_module_json_via_zip(hap: &Path) -> Option<serde_json::Value> {
+    use std::io::Read;
+    let file = std::fs::File::open(hap).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name("module.json").ok()?;
+    let mut buf = Vec::new();
+    entry.read_to_end(&mut buf).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&buf).ok()
 }
 
-#[cfg(not(unix))]
-fn read_module_json_via_unzip(_hap: &Path) -> Option<serde_json::Value> {
-    None
+fn zip_has_native_so(hap: &Path) -> Option<bool> {
+    let file = std::fs::File::open(hap).ok()?;
+    let archive = zip::ZipArchive::new(file).ok()?;
+    let found = archive
+        .file_names()
+        .any(|res| res.map(|name| name.ends_with(".so")).unwrap_or(false));
+    Some(found)
 }
 
 pub fn extract_auto_acls_from_hap(hap: &Path) -> Vec<String> {
@@ -128,7 +122,7 @@ pub fn extract_auto_acls_from_hap(hap: &Path) -> Vec<String> {
             }
         }
     }
-    let Some(mod_json) = read_module_json_via_unzip(hap) else {
+    let Some(mod_json) = read_module_json_via_zip(hap) else {
         return Vec::new();
     };
     let mut auto_acls = Vec::new();
@@ -166,7 +160,7 @@ pub fn inspect_hap_bundle_and_version(hap: &Path) -> Option<(String, String)> {
             return Some((bn, if vn.is_empty() { "1.0.0".to_string() } else { vn }));
         }
     }
-    let val = read_module_json_via_unzip(hap)?;
+    let val = read_module_json_via_zip(hap)?;
     let app_obj = val.get("app")?;
     let bn = app_obj.get("bundleName")?.as_str()?.trim().to_string();
     let vn = app_obj
@@ -218,7 +212,7 @@ pub fn inspect_local_hap_sync(hap_path: &str) -> Result<serde_json::Value, Strin
                 meta["minCompatibleVersionCode"] = serde_json::json!(api);
             }
         }
-    } else if let Some(mod_json) = read_module_json_via_unzip(&path) {
+    } else if let Some(mod_json) = read_module_json_via_zip(&path) {
         if let Some(app_obj) = mod_json.get("app") {
             if meta.get("bundleName").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
                 if let Some(bn) = app_obj.get("bundleName").and_then(|v| v.as_str()) {
@@ -264,20 +258,8 @@ pub fn inspect_local_hap_sync(hap_path: &str) -> Result<serde_json::Value, Strin
         return Err("未能从安装包中解析出 bundleName，请确认是有效的 .hap 文件".to_string());
     }
 
-    #[cfg(unix)]
     if meta.get("hasNativeSo").is_none() {
-        let unzip = if Path::new("/usr/bin/unzip").exists() {
-            PathBuf::from("/usr/bin/unzip")
-        } else {
-            PathBuf::from("unzip")
-        };
-        if let Ok(out) = hdc::run_cmd_with_timeout(
-            &unzip,
-            &["-l", trimmed],
-            std::time::Duration::from_secs(8),
-        ) {
-            let listing = String::from_utf8_lossy(&out.stdout);
-            let has_so = listing.lines().any(|l| l.trim_end().ends_with(".so"));
+        if let Some(has_so) = zip_has_native_so(&path) {
             meta["hasNativeSo"] = serde_json::json!(has_so);
         }
     }
@@ -433,6 +415,7 @@ mod collision_tests {
             Some(BmDumpInfo {
                 bundle_name: "ccchimneyyy.dsh.go".into(),
                 version_name: "1.0.0".into(),
+                version_code: 1000000,
                 fingerprint: "BBBB2222".into(),
                 app_provision_type: "debug".into(),
                 app_distribution_type: "none".into(),
@@ -448,6 +431,7 @@ mod collision_tests {
             Some(BmDumpInfo {
                 bundle_name: "ccchimneyyy.dsh.go".into(),
                 version_name: "1.0.0".into(),
+                version_code: 1000000,
                 fingerprint: "CCCC3333".into(),
                 app_provision_type: "debug".into(),
                 app_distribution_type: "none".into(),
@@ -463,6 +447,7 @@ mod collision_tests {
             Some(BmDumpInfo {
                 bundle_name: "com.example.rel".into(),
                 version_name: "2.0.0".into(),
+                version_code: 2000000,
                 fingerprint: "DDDD4444".into(),
                 app_provision_type: "release".into(),
                 app_distribution_type: "enterprise".into(),

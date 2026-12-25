@@ -10,22 +10,28 @@ export struct LocalSignTabView {
   @Prop lastInspectMeta: HapMetaResult | null = null;
   @Prop localSignHistory: Array<DbLocalSignRecord> = [];
   @Prop installedBundles: Array<string> = [];
+  @Prop hdcdOnline: boolean = false;
   @Prop busyOnDeviceInstall: boolean = false;
   @Prop onDeviceStageText: string = '';
   @Prop keepOriginalBundleDefault: boolean = true;
+  @StorageProp('navBarBottom') navBarBottom: number = 0;
+  @StorageProp('isWideLayout') isWideLayout: boolean = false;
 
   @State showPermDetails: boolean = false;
   @State historyFilter: string = 'all';
   @State confirmClearHistory: boolean = false;
 
+  onOpenHdcdConfig: () => void = () => {};
   onPickLocalHap: () => void = () => {};
   onInspectLocalPath: () => void = () => {};
   onRewriteCoexist: () => void = () => {};
   onEnqueueLocal: () => void = () => {};
   onSignAndInstallLocal: () => void = () => {};
+  onShareLocalHap: () => void = () => {};
   onClearHistory: () => void = () => {};
   onLoadHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
   onReinstallHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
+  onShareHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
   onLaunchBundle: (bundleName: string) => void = () => {};
   onDeleteHistoryItem: (rec: DbLocalSignRecord) => void = () => {};
 
@@ -175,16 +181,61 @@ export struct LocalSignTabView {
                   .fontColor(this.localCoexistBundle.length === this.lastInspectMeta.bundleName.length ? $r('app.color.success') : $r('app.color.warn'))
               }.width('100%').alignItems(VerticalAlign.Center)
 
-              TextInput({ text: this.localCoexistBundle, placeholder: '目标包名' })
-                .height(38)
-                .fontSize(13)
-                .borderRadius(10)
-                .fontColor($r('app.color.text_primary'))
-                .placeholderColor($r('app.color.text_muted'))
-                .backgroundColor($r('app.color.bg_input'))
-                .onChange((v: string) => { this.localCoexistBundle = v; })
+              Row({ space: 4 }) {
+                TextInput({ text: this.localCoexistBundle, placeholder: '目标包名' })
+                  .layoutWeight(1)
+                  .height(38)
+                  .fontSize(13)
+                  .padding({ left: 12, right: 4 })
+                  .cancelButton({ style: CancelButtonStyle.INVISIBLE })
+                  .fontColor($r('app.color.text_primary'))
+                  .placeholderColor($r('app.color.text_muted'))
+                  .backgroundColor(Color.Transparent)
+                  .onChange((v: string) => { this.localCoexistBundle = v; })
+                if (this.localCoexistBundle.length > 0) {
+                  Row() {
+                    Image($r('app.media.icon_clear_circle'))
+                      .width(17)
+                      .height(17)
+                      .objectFit(ImageFit.Contain)
+                  }
+                  .width(34)
+                  .height(38)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .accessibilityGroup(true)
+                  .accessibilityText('清除目标包名')
+                  .onClick(() => { this.localCoexistBundle = ''; })
+                }
+              }
+              .width('100%')
+              .height(40)
+              .borderRadius(10)
+              .backgroundColor($r('app.color.bg_input'))
+              .border({ width: 1, radius: 10, color: $r('app.color.border_subtle') })
+              .alignItems(VerticalAlign.Center)
 
-              Button({ type: ButtonType.Capsule }) {
+              if (!this.hdcdOnline) {
+                Row({ space: 8 }) {
+                  Text('未连接无线调试：当前仅可解析包体与权限，连接后方可安装')
+                    .fontSize(12)
+                    .lineHeight(17)
+                    .fontColor($r('app.color.warn'))
+                    .layoutWeight(1)
+                  Text('去连接')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.brand'))
+                    .onClick(() => { this.onOpenHdcdConfig(); })
+                }
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .borderRadius(10)
+                .backgroundColor($r('app.color.warn_soft'))
+                .alignItems(VerticalAlign.Center)
+              }
+
+              Button({ type: ButtonType.Normal }) {
                 Row({ space: 8 }) {
                   if (this.busyOnDeviceInstall) {
                     LoadingProgress()
@@ -192,10 +243,12 @@ export struct LocalSignTabView {
                       .height(18)
                       .color('#FFFFFF')
                   }
-                  Text(this.busyOnDeviceInstall ? (this.onDeviceStageText || '签名安装中…') : '立即签名并安装')
+                  Text(this.busyOnDeviceInstall
+                    ? (this.onDeviceStageText || '签名安装中…')
+                    : (this.hdcdOnline ? '立即签名并安装' : '请先连接无线调试'))
                     .fontSize(14)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor('#FFFFFF')
+                    .fontColor(this.hdcdOnline || this.busyOnDeviceInstall ? '#FFFFFF' : $r('app.color.warn'))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
@@ -205,17 +258,35 @@ export struct LocalSignTabView {
               }
                 .width('100%')
                 .height(44)
+                .borderRadius(10)
                 .enabled(!this.busyOnDeviceInstall)
-                .backgroundColor($r('app.color.primary_fill'))
-                .onClick(() => this.onSignAndInstallLocal())
+                .backgroundColor(this.hdcdOnline || this.busyOnDeviceInstall ? $r('app.color.primary_fill') : $r('app.color.warn_soft'))
+                .onClick(() => {
+                  if (!this.hdcdOnline) {
+                    this.onOpenHdcdConfig();
+                  } else {
+                    this.onSignAndInstallLocal();
+                  }
+                })
 
-              Button('加入续签队列', { type: ButtonType.Capsule })
-                .width('100%')
-                .height(38)
-                .fontSize(13)
-                .backgroundColor($r('app.color.brand_soft'))
-                .fontColor($r('app.color.brand'))
-                .onClick(() => this.onEnqueueLocal())
+              Row({ space: 8 }) {
+                Button('加入续签队列', { type: ButtonType.Normal })
+                  .layoutWeight(1)
+                  .height(38)
+                  .borderRadius(10)
+                  .fontSize(13)
+                  .backgroundColor($r('app.color.brand_soft'))
+                  .fontColor($r('app.color.brand'))
+                  .onClick(() => this.onEnqueueLocal())
+                Button('分享安装包', { type: ButtonType.Normal })
+                  .layoutWeight(1)
+                  .height(38)
+                  .borderRadius(10)
+                  .fontSize(13)
+                  .backgroundColor($r('app.color.bg_surface'))
+                  .fontColor($r('app.color.text_primary'))
+                  .onClick(() => this.onShareLocalHap())
+              }.width('100%')
             }.width('100%')
           }
         }
@@ -299,6 +370,14 @@ export struct LocalSignTabView {
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
                       .fontColor($r('app.color.success'))
+                  } else if (rec.status.includes('待安装')) {
+                    Text('待安装')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor($r('app.color.brand'))
+                      .backgroundColor($r('app.color.brand_soft'))
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(999)
                   }
                 }.width('100%')
 
@@ -307,26 +386,33 @@ export struct LocalSignTabView {
                     Button('打开', { type: ButtonType.Normal })
                       .fontSize(12)
                       .height(30)
-                      .borderRadius(15)
+                      .borderRadius(8)
                       .backgroundColor($r('app.color.success_soft'))
                       .fontColor($r('app.color.success'))
                       .onClick(() => this.onLaunchBundle(rec.signedBundleName))
                   }
-                  Button('重装', { type: ButtonType.Normal })
+                  Button(rec.status.includes('待安装') ? '立即安装' : '重装', { type: ButtonType.Normal })
                     .fontSize(12)
                     .height(30)
-                    .borderRadius(15)
+                    .borderRadius(8)
                     .enabled(!this.busyOnDeviceInstall)
-                    .backgroundColor($r('app.color.brand_soft'))
-                    .fontColor($r('app.color.brand'))
+                    .backgroundColor(rec.status.includes('待安装') ? $r('app.color.primary_fill') : $r('app.color.brand_soft'))
+                    .fontColor(rec.status.includes('待安装') ? '#FFFFFF' : $r('app.color.brand'))
                     .onClick(() => this.onReinstallHistoryItem(rec))
                   Button('载入', { type: ButtonType.Normal })
                     .fontSize(12)
                     .height(30)
-                    .borderRadius(15)
+                    .borderRadius(8)
                     .backgroundColor($r('app.color.bg_surface'))
                     .fontColor($r('app.color.text_primary'))
                     .onClick(() => this.onLoadHistoryItem(rec))
+                  Button('分享', { type: ButtonType.Normal })
+                    .fontSize(12)
+                    .height(30)
+                    .borderRadius(8)
+                    .backgroundColor($r('app.color.bg_surface'))
+                    .fontColor($r('app.color.text_primary'))
+                    .onClick(() => this.onShareHistoryItem(rec))
                   Blank()
                   Text('删除')
                     .fontSize(12)
@@ -355,7 +441,7 @@ export struct LocalSignTabView {
         }
       }
       .width('100%')
-      .padding({ bottom: 12 })
+      .padding({ bottom: this.isWideLayout ? 16 : 92 + Math.max(10, this.navBarBottom) })
       .constraintSize({ maxWidth: 680 })
       .alignItems(HorizontalAlign.Start)
     }

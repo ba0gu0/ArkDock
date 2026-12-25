@@ -1,6 +1,8 @@
-use super::providers::probe_update_source;
+use super::providers::probe_update_source_with_catalog;
+use super::source_io::read_source_json_mode;
+pub use super::source_io::validate_and_inspect_source_json;
 use super::version::{
-    extract_semver_from_text, http_get_text, is_harmony_package_ext, is_newer_version,
+    extract_semver_from_text, is_harmony_package_ext, is_newer_version,
     parse_gitee_url, parse_github_url, parse_gitlab_url,
 };
 use super::{now_unix_secs, UpdateProbeResult};
@@ -16,8 +18,16 @@ pub struct StoreAppItem {
     pub id: String,
     pub name: String,
     pub category: String,
+    #[serde(default)]
+    pub stars: u64,
+    #[serde(default)]
+    pub icon_url: Option<String>,
     pub original_bundle_name: String,
     pub summary: String,
+    #[serde(default)]
+    pub highlights: Vec<String>,
+    #[serde(default)]
+    pub screenshots: Vec<String>,
     pub source_repo: String,
     pub license: String,
     pub version_name: String,
@@ -41,6 +51,8 @@ pub struct StoreAppItem {
     pub installed_on_device: bool,
     pub installed_version: Option<String>,
     pub has_update: bool,
+    #[serde(default)]
+    pub upstream_version_no_hap: Option<String>,
     pub check_status: String,
     pub check_error: Option<String>,
 }
@@ -56,6 +68,8 @@ struct StoreProbeCacheEntry {
     pub size_bytes: Option<u64>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    #[serde(default)]
+    pub upstream_version_no_hap: Option<String>,
     pub checked_at: u64,
 }
 
@@ -78,65 +92,12 @@ fn save_store_probe_cache(map: &HashMap<String, StoreProbeCacheEntry>) {
     }
 }
 
-fn resolve_local_json_path(url_or_path: &str) -> Option<PathBuf> {
-    let trimmed = url_or_path.trim();
-    if let Some(rel) = trimmed.strip_prefix("local://") {
-        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        return Some(workspace_root.join(rel.trim_start_matches('/')));
-    }
-    if let Some(p) = trimmed.strip_prefix("file://") {
-        return Some(PathBuf::from(p));
-    }
-    if trimmed.starts_with("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return Some(PathBuf::from(home).join(trimmed.trim_start_matches("~/")));
-        }
-    }
-    if trimmed.starts_with('/')
-        || (trimmed.ends_with(".json")
-            && !trimmed.starts_with("http://")
-            && !trimmed.starts_with("https://"))
-    {
-        return Some(PathBuf::from(trimmed));
-    }
-    None
-}
-
-pub fn read_source_json(url_or_path: &str) -> Result<serde_json::Value, String> {
-    let trimmed = url_or_path.trim();
-    if trimmed.is_empty() {
-        return Err("软件源 JSON 地址不能为空".to_string());
-    }
-    let raw = if let Some(local_path) = resolve_local_json_path(trimmed) {
-        fs::read_to_string(&local_path)
-            .map_err(|e| format!("读取本地软件源 JSON 失败 ({}): {e}", local_path.display()))?
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        http_get_text(trimmed, &[("Accept", "application/json")])?
-    } else {
-        return Err(format!("不支持的软件源地址格式（请提供 https://...json 或本地 .json 路径）：{trimmed}"));
-    };
-
-    serde_json::from_str::<serde_json::Value>(&raw)
-        .map_err(|e| format!("解析软件源 JSON 失败 ({trimmed}): {e}"))
-}
-
-pub fn validate_and_inspect_source_json(url_or_path: &str) -> Result<(Option<String>, usize), String> {
-    let val = read_source_json(url_or_path)?;
-    let apps = val
-        .get("apps")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "软件源 JSON 缺少 apps 数组字段".to_string())?;
-    let repo_name = val
-        .get("repoName")
-        .or_else(|| val.get("name"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    Ok((repo_name, apps.len()))
-}
-
 fn classify_update_url(url: &str) -> (&'static str, &'static str) {
     let trimmed = url.trim();
+    let clean = trimmed.split(['?', '#']).next().unwrap_or(trimmed).to_ascii_lowercase();
+    if clean.ends_with(".json") {
+        return ("L2", "update.json 清单");
+    }
     if parse_github_url(trimmed).is_some() {
         return ("L1", "GitHub Release");
     }
@@ -146,7 +107,6 @@ fn classify_update_url(url: &str) -> (&'static str, &'static str) {
     if parse_gitlab_url(trimmed).is_some() {
         return ("L1", "GitLab Release");
     }
-    let clean = trimmed.split(['?', '#']).next().unwrap_or(trimmed).to_ascii_lowercase();
     if is_harmony_package_ext(&clean) {
         return ("L3", "直链下载");
     }
@@ -158,20 +118,25 @@ fn classify_update_url(url: &str) -> (&'static str, &'static str) {
 
 fn extract_app_category(a: &serde_json::Value) -> String {
     for key in ["category", "group", "type"] {
-        if let Some(s) = a.get(key).and_then(|v| v.as_str()).map(str::trim) {
-            if !s.is_empty() {
-                return s.to_string();
-            }
+        if let Some(s) = a.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            return s.to_string();
         }
     }
     for arr_key in ["categories", "tags"] {
-        if let Some(arr) = a.get(arr_key).and_then(|v| v.as_array()) {
-            if let Some(first) = arr.iter().filter_map(|v| v.as_str()).map(str::trim).find(|s| !s.is_empty()) {
-                return first.to_string();
-            }
+        if let Some(first) = a.get(arr_key).and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().filter_map(|v| v.as_str()).map(str::trim).find(|s| !s.is_empty())) {
+            return first.to_string();
         }
     }
     "未分类".to_string()
+}
+
+fn extract_str_list(a: &serde_json::Value, key: &str, http_only: bool, limit: usize) -> Vec<String> {
+    a.get(key).and_then(|v| v.as_array()).map(|arr| {
+        arr.iter().filter_map(|v| v.as_str()).map(str::trim)
+            .filter(|s| !s.is_empty() && (!http_only || s.starts_with("https://") || s.starts_with("http://")))
+            .take(limit).map(String::from).collect()
+    }).unwrap_or_default()
 }
 
 fn parse_apps_from_source_value(
@@ -211,7 +176,10 @@ fn parse_apps_from_source_value(
         let source_repo = a.get("sourceRepo").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
 
         let explicit_url = a
-            .get("sourceUrl")
+            .get("updateJsonUrl")
+            .or_else(|| a.get("updateManifestUrl"))
+            .or_else(|| a.get("updateUrl"))
+            .or_else(|| a.get("sourceUrl"))
             .or_else(|| a.get("releaseUrl"))
             .or_else(|| a.get("projectUrl"))
             .or_else(|| a.get("repoUrl"))
@@ -292,19 +260,19 @@ fn parse_apps_from_source_value(
         let unique_id = if repo.builtin { raw_id } else { format!("{}::{}", repo.name, raw_id) };
 
         let category = extract_app_category(a);
+        let icon_url = a.get("iconUrl").or_else(|| a.get("icon")).and_then(|v| v.as_str())
+            .map(str::trim).filter(|s| s.starts_with("https://") || s.starts_with("http://")).map(String::from);
+        let highlights = extract_str_list(a, "highlights", false, 6);
+        let screenshots = extract_str_list(a, "screenshots", true, 4);
 
+        let upstream_version_no_hap = cached.and_then(|c| c.upstream_version_no_hap.clone());
         out.push(StoreAppItem {
-            id: unique_id,
-            name,
-            category,
-            original_bundle_name,
-            summary: a
-                .get("summary")
-                .or_else(|| a.get("description"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("开源鸿蒙自签应用")
-                .to_string(),
-            source_repo,
+            id: unique_id, name, category,
+            stars: a.get("stars").and_then(|v| v.as_u64()).unwrap_or(0),
+            icon_url, original_bundle_name,
+            summary: a.get("summary").or_else(|| a.get("description")).and_then(|v| v.as_str())
+                .unwrap_or("开源鸿蒙自签应用").to_string(),
+            highlights, screenshots, source_repo,
             license: a.get("license").and_then(|v| v.as_str()).unwrap_or("Open Source").to_string(),
             version_name,
             version_code: a.get("versionCode").and_then(|v| v.as_u64()).unwrap_or(1),
@@ -314,21 +282,10 @@ fn parse_apps_from_source_value(
             acl_note: a.get("aclNote").and_then(|v| v.as_str()).unwrap_or("支持个人开发者证书自签安装。").to_string(),
             changelog: a.get("changelog").and_then(|v| v.as_str()).unwrap_or("来自订阅软件源 JSON 清单。").to_string(),
             sha256: a.get("sha256").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            size_bytes,
-            repo_name: effective_repo_name.clone(),
-            repo_url: repo.url.clone(),
-            update_url,
-            asset_pattern,
-            source_kind,
-            probe_level,
-            latest_version,
-            resolved_download_url,
-            resolved_asset_name,
-            installed_on_device: false,
-            installed_version: None,
-            has_update: false,
-            check_status,
-            check_error: None,
+            size_bytes, repo_name: effective_repo_name.clone(), repo_url: repo.url.clone(),
+            update_url, asset_pattern, source_kind, probe_level, latest_version,
+            resolved_download_url, resolved_asset_name, installed_on_device: false,
+            installed_version: None, has_update: false, upstream_version_no_hap, check_status, check_error: None,
         });
     }
     out
@@ -358,20 +315,32 @@ fn annotate_store_apps_with_device(apps: &mut [StoreAppItem], device_udid: Optio
             app.installed_on_device = false;
             app.installed_version = None;
             app.has_update = false;
+            app.check_status = "idle".to_string();
+            app.check_error = None;
+        }
+    }
+    if installed_set.is_none() {
+        for app in apps.iter_mut() {
+            app.check_status = "idle".to_string();
+            app.check_error = None;
         }
     }
 }
 
 pub fn load_all_store_apps(device_udid: Option<&str>) -> Vec<StoreAppItem> {
+    load_all_store_apps_mode(device_udid, false)
+}
+
+fn load_all_store_apps_mode(device_udid: Option<&str>, allow_remote: bool) -> Vec<StoreAppItem> {
     let mut repos = storage::load_repos();
     let cache = load_store_probe_cache();
     let mut all_apps = Vec::new();
     let mut repos_changed = false;
 
     for repo in repos.iter_mut() {
-        if let Ok(val) = read_source_json(&repo.url) {
+        if let Ok(val) = read_source_json_mode(&repo.url, allow_remote) {
             let items = parse_apps_from_source_value(&val, repo, &cache);
-            if repo.apps != items.len() {
+            if !items.is_empty() && repo.apps != items.len() {
                 repo.apps = items.len();
                 repos_changed = true;
             }
@@ -386,14 +355,19 @@ pub fn load_all_store_apps(device_udid: Option<&str>) -> Vec<StoreAppItem> {
 }
 
 pub fn refresh_all_store_apps(device_udid: Option<&str>) -> Vec<StoreAppItem> {
+    // 商店「检查更新」只检查手机已安装应用的最新版本，不拉取远程软件源清单
     let mut apps = load_all_store_apps(device_udid);
     let mut cache = load_store_probe_cache();
     let now = now_unix_secs();
 
-    let probe_inputs: Vec<(usize, String, String, Option<String>, Option<String>, Option<String>, Option<u64>)> = apps
+    let probe_inputs: Vec<(usize, String, String, String, Option<String>, Option<String>, Option<String>, Option<u64>)> = apps
         .iter()
         .enumerate()
         .filter_map(|(idx, app)| {
+            // 仅检查手机上已安装的应用，绝不对未安装的应用做全量 GitHub Release 探测
+            if !app.installed_on_device {
+                return None;
+            }
             let url = app.update_url.as_ref()?.trim();
             if url.is_empty() {
                 return None;
@@ -403,26 +377,27 @@ pub fn refresh_all_store_apps(device_udid: Option<&str>) -> Vec<StoreAppItem> {
             let prev = cache.get(&cache_key);
             let baseline_ver = app.installed_version.clone().unwrap_or_else(|| app.version_name.clone());
             Some((
-                idx,
-                url.to_string(),
-                baseline_ver,
-                app.asset_pattern.clone(),
-                prev.and_then(|p| p.etag.clone()),
-                prev.and_then(|p| p.last_modified.clone()),
+                idx, url.to_string(), baseline_ver, app.version_name.clone(), app.asset_pattern.clone(),
+                prev.and_then(|p| p.etag.clone()), prev.and_then(|p| p.last_modified.clone()),
                 prev.and_then(|p| p.size_bytes),
             ))
         })
         .collect();
 
-    let results: Vec<(usize, Result<UpdateProbeResult, String>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = probe_inputs
-            .into_iter()
-            .map(|(idx, url, ver, pat, etag, lm, cl)| {
-                s.spawn(move || (idx, probe_update_source(&url, Some(&ver), pat.as_deref(), etag.as_deref(), lm.as_deref(), cl)))
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
+    let mut results: Vec<(usize, Result<UpdateProbeResult, String>)> = Vec::with_capacity(probe_inputs.len());
+    for chunk in probe_inputs.chunks(6) {
+        let mut batch: Vec<(usize, Result<UpdateProbeResult, String>)> = std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|(idx, url, ver, cat_ver, pat, etag, lm, cl)| {
+                    let i = *idx;
+                    s.spawn(move || (i, probe_update_source_with_catalog(url, Some(ver), Some(cat_ver), pat.as_deref(), etag.as_deref(), lm.as_deref(), *cl)))
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        results.append(&mut batch);
+    }
 
     for (idx, res) in results {
         if let Some(app) = apps.get_mut(idx) {
@@ -448,6 +423,7 @@ pub fn refresh_all_store_apps(device_udid: Option<&str>) -> Vec<StoreAppItem> {
                     } else {
                         false
                     };
+                    app.upstream_version_no_hap = probe.upstream_version_no_hap.clone();
                     app.check_status = "ok".to_string();
                     app.check_error = None;
                     cache.insert(
@@ -461,6 +437,7 @@ pub fn refresh_all_store_apps(device_udid: Option<&str>) -> Vec<StoreAppItem> {
                             size_bytes: probe.content_length,
                             etag: probe.etag,
                             last_modified: probe.last_modified,
+                            upstream_version_no_hap: probe.upstream_version_no_hap,
                             checked_at: now,
                         },
                     );

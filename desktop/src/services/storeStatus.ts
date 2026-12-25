@@ -3,7 +3,7 @@ import { t, type ResolvedLocale } from "../i18n";
 import { escapeHtml } from "../utils/format";
 
 type StoreVersion = Pick<SourceAppItem,
-  "installedOnDevice" | "installedVersion" | "checkStatus" | "hasUpdate" | "latestVersion"
+  "installedOnDevice" | "installedVersion" | "checkStatus" | "hasUpdate" | "latestVersion" | "upstreamVersionNoHap"
 >;
 
 export function canUpdate(app: StoreVersion): boolean {
@@ -24,6 +24,12 @@ export function storeStatusPill(app: StoreVersion, loc: ResolvedLocale): string 
   } else if (canUpdate(app)) {
     color = "green";
     text = t(loc, "store.updateAvailable", { label });
+  } else if (app.checkStatus === "ok" && app.installedOnDevice && app.upstreamVersionNoHap) {
+    color = "amber";
+    text = t(loc, "store.upstreamNoHap", {
+      label,
+      upstream: app.upstreamVersionNoHap.replace(/^v/i, ""),
+    });
   } else if (app.checkStatus === "ok" && current && app.latestVersion && app.installedOnDevice) {
     text = t(loc, "store.noUpdate", { label });
   }
@@ -31,8 +37,12 @@ export function storeStatusPill(app: StoreVersion, loc: ResolvedLocale): string 
 }
 
 export function storeCheckSummary(apps: StoreVersion[], loc: ResolvedLocale): string {
-  const updated = apps.filter(canUpdate).length;
-  const checked = apps.filter(app => app.checkStatus === "ok").length;
-  const failed = apps.filter(app => app.checkStatus === "error").length;
+  const installed = apps.filter(app => app.installedOnDevice);
+  if (installed.length === 0) {
+    return t(loc, "store.noInstalledToCheck");
+  }
+  const updated = installed.filter(canUpdate).length;
+  const checked = installed.filter(app => app.checkStatus === "ok").length;
+  const failed = installed.filter(app => app.checkStatus === "error").length;
   return t(loc, failed ? "store.partial" : "store.checked", { updated, checked, failed });
 }

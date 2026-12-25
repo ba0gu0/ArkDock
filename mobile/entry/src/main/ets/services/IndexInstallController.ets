@@ -1,4 +1,5 @@
 import { matchesStoreSelection } from '../store/StoreDownload';
+import { formatDownloadSize, formatDownloadSpeed, HapDownloadProgress } from '../store/SourceUpdater';
 import { common } from '@kit.AbilityKit';
 import { ArkDockDb } from '../storage/ArkDockDb';
 import { CacheManager } from '../local/CacheManager';
@@ -28,6 +29,7 @@ export class IndexInstallController {
   private readonly ui: IndexUiState;
   private readonly core: IndexController;
   private readonly form: IndexFormBridge;
+  private scanInFlight: Promise<void> | null = null;
 
   constructor(ui: IndexUiState, core: IndexController, form: IndexFormBridge) {
     this.ui = ui;
@@ -63,6 +65,18 @@ export class IndexInstallController {
     this.ui.installResultDetail = '';
   }
 
+  private ensureHdcdReadyForInstall(actionLabel: string): boolean {
+    const portNum = Number(this.ui.hdcdPort);
+    if (!this.ui.hdcdOnline || portNum <= 0 || portNum > 65535) {
+      this.ui.busyOnDeviceInstall = false;
+      this.ui.onDeviceStageText = '';
+      this.core.showToast(`未连接本机无线调试，无法${actionLabel}，请先开启并连接无线调试`);
+      this.ui.showHdcdModal = true;
+      return false;
+    }
+    return true;
+  }
+
   async signAndInstallLocalHap(
     inputHapPath: string,
     targetBundleName: string,
@@ -86,11 +100,7 @@ export class IndexInstallController {
       this.core.showToast('端侧原生引擎未就绪');
       return false;
     }
-    if (portNum <= 0 || portNum > 65535) {
-      this.ui.busyOnDeviceInstall = false;
-      this.ui.onDeviceStageText = '';
-      this.core.showToast('请先探测并绑定本机无线调试端口');
-      this.ui.showHdcdModal = true;
+    if (!this.ensureHdcdReadyForInstall('签名安装')) {
       return false;
     }
     const prevInstalledVer = this.core.getInstalledVersion(targetBundleName);
@@ -149,7 +159,6 @@ export class IndexInstallController {
         }
       });
       if (outcome.refreshHistoryOnly) {
-        this.form.setLocalHapPath(outcome.signedOutPath);
         this.ui.localSignHistory = await ArkDockDb.listLocalSignHistory(20);
         if (outcome.signatureConflict) {
           this.ui.conflictBundle = outcome.desiredBundleName || targetBundleName;
@@ -221,6 +230,9 @@ export class IndexInstallController {
     if (this.ui.busyOnDeviceInstall) {
       return;
     }
+    if (!this.ensureHdcdReadyForInstall('执行安装队列')) {
+      return;
+    }
     const out = await runExecuteQueueAll(
       this.ui.queue,
       (p: string, bn: string, isSelf: boolean) => this.signAndInstallLocalHap(p, bn, isSelf),
@@ -234,31 +246,33 @@ export class IndexInstallController {
     }
   }
 
-  async scanInstalledDebugApps(silent: boolean = false): Promise<void> {
-    if (this.ui.busyScanManaged) {
-      return;
+  scanInstalledDebugApps(silent: boolean = false): Promise<void> {
+    if (this.scanInFlight) {
+      return this.scanInFlight;
     }
+    const task = this.executeScanInstalledDebugApps(silent).finally(() => {
+      this.scanInFlight = null;
+    });
+    this.scanInFlight = task;
+    return task;
+  }
+
+  private async executeScanInstalledDebugApps(silent: boolean): Promise<void> {
     const hdc = this.core.getHdcClient();
     const portNum = Number(this.ui.hdcdPort);
     if (!hdc || portNum <= 0) {
-      if (!silent) {
-        this.core.showToast('请先探测并连通本机无线调试端口');
-      }
+      if (!silent) this.core.showToast('请先探测并连通本机无线调试端口');
       return;
     }
     this.ui.busyScanManaged = true;
     try {
       const res = await scanDebugAppsOnDevice(hdc, portNum, this.ui.realName, this.ui.apps, await loadAutoRenewMap());
       if (!res.ok) {
-        if (!silent) {
-          this.core.showToast(`读取已装应用列表失败: ${res.error}`);
-        }
+        if (!silent) this.core.showToast(`读取已装应用列表失败: ${res.error}`);
         return;
       }
       this.core.setInstalledVersionMap(res.versionMap);
-      if (res.scanned.length > 0) {
-        this.ui.managedApps = res.scanned;
-      }
+      if (res.scanned.length > 0) this.ui.managedApps = res.scanned;
       if (!silent) {
         this.core.showToast(res.scanned.length > 0 ? `已扫描到 ${res.scanned.length} 个本机调试签名应用` : '未扫描到调试签名应用');
       }
@@ -298,6 +312,9 @@ export class IndexInstallController {
   ): Promise<void> {
     if (this.ui.busyOnDeviceInstall) {
       this.core.showToast('正在执行签名安装，请稍候…');
+      return;
+    }
+    if (!this.ensureHdcdReadyForInstall('安装应用')) {
       return;
     }
     this.dismissInstallResult();
@@ -346,6 +363,10 @@ export class IndexInstallController {
       this.core.showStaleSelection();
       return;
     }
+    if (!this.ensureHdcdReadyForInstall(app.hasUpdate ? '更新应用' : '安装应用')) {
+      this.ui.selectedApp = null;
+      return;
+    }
     this.ui.selectedApp = null;
     this.dismissInstallResult();
     const filesDir = AppStorage.get<string>('sandboxFilesDir') ?? '';
@@ -355,13 +376,23 @@ export class IndexInstallController {
     }
     this.ui.busyDownloadId = app.id;
     this.ui.onDeviceStageText = `正在准备下载 ${app.name}…`;
+    this.ui.downloadPercent = -1;
+    this.ui.downloadSpeedText = '';
+    this.ui.downloadSizeText = '';
     let prep: StoreDownloadOutcome;
     try {
       prep = await prepareStoreHapForInstall(app, filesDir, (stage: string) => {
         this.ui.onDeviceStageText = stage;
-      }, this.ui.useInstallCache);
+      }, this.ui.useInstallCache, (p: HapDownloadProgress) => {
+        this.ui.downloadPercent = p.percent;
+        this.ui.downloadSpeedText = formatDownloadSpeed(p.speedBytesPerSec);
+        this.ui.downloadSizeText = formatDownloadSize(p.receivedBytes, p.totalBytes);
+      });
     } finally {
       this.ui.busyDownloadId = '';
+      this.ui.downloadPercent = -1;
+      this.ui.downloadSpeedText = '';
+      this.ui.downloadSizeText = '';
     }
     if (!prep.ok) {
       this.ui.onDeviceStageText = '';

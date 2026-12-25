@@ -1,7 +1,9 @@
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
 import { util } from '@kit.ArkTS';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DesktopPeerInfo, registerPhoneBeacon } from '../sync/SyncClient';
 import { LanSyncServer } from '../sync/LanSyncServer';
@@ -20,19 +22,57 @@ interface Base64DecodeResult {
 export default class EntryAbility extends UIAbility {
   private syncSeqCounter: number = 0;
   private mainWindow?: window.Window;
-  private readonly onCutoutChange = (event: window.AvoidAreaOptions): void => {
-    if (event.type === window.AvoidAreaType.TYPE_CUTOUT && this.mainWindow) {
-      this.updateCutoutInsets(this.mainWindow, event.area);
+  private readonly onAvoidAreaChange = (event: window.AvoidAreaOptions): void => {
+    if (!this.mainWindow) {
+      return;
+    }
+    if (event.type === window.AvoidAreaType.TYPE_CUTOUT ||
+      event.type === window.AvoidAreaType.TYPE_SYSTEM ||
+      event.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+      this.refreshWindowInsets(this.mainWindow);
     }
   };
 
-  private updateCutoutInsets(main: window.Window, area: window.AvoidArea): void {
+  private refreshWindowInsets(main: window.Window): void {
     try {
       const ui = main.getUIContext();
-      AppStorage.setOrCreate('sideCutoutLeft', ui.px2vp(area.leftRect.width));
-      AppStorage.setOrCreate('sideCutoutRight', ui.px2vp(area.rightRect.width));
+      const cutout = main.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      const sysArea = main.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const navArea = main.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      AppStorage.setOrCreate('sideCutoutLeft', ui.px2vp(cutout.leftRect.width));
+      AppStorage.setOrCreate('sideCutoutRight', ui.px2vp(cutout.rightRect.width));
+      AppStorage.setOrCreate('statusBarTop', ui.px2vp(sysArea.topRect.height));
+      const sysBottom = ui.px2vp(sysArea.bottomRect.height);
+      const navBottom = ui.px2vp(navArea.bottomRect.height);
+      const compactBottom = Math.max(sysBottom, navBottom > 14 ? navBottom - 6 : navBottom);
+      AppStorage.setOrCreate('navBarBottom', compactBottom);
+      AppStorage.setOrCreate('sheetBottomInset', Math.max(sysBottom, navBottom));
     } catch (err) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'Unable to apply camera cutout insets: %{public}s', String(err));
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'Unable to apply window avoid insets: %{public}s', String(err));
+    }
+  }
+
+  private applySystemBarStyle(main: window.Window, isDark: boolean): void {
+    AppStorage.setOrCreate('isDarkMode', isDark);
+    try {
+      main.setWindowBackgroundColor(isDark ? '#0E1420' : '#F3F6FB');
+      if (deviceInfo.deviceType !== '2in1') {
+        main.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          navigationBarColor: '#00000000',
+          statusBarContentColor: isDark ? '#F8FAFC' : '#0F172A',
+          navigationBarContentColor: isDark ? '#F8FAFC' : '#0F172A'
+        }).catch(() => {});
+      }
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'applySystemBarStyle failed: %{public}s', String(err));
+    }
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    if (this.mainWindow && newConfig.colorMode !== undefined) {
+      const isDark = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      this.applySystemBarStyle(this.mainWindow, isDark);
     }
   }
 
@@ -149,15 +189,97 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private stageIncomingHapUri(uri: string, fallbackTitle: string): void {
+    try {
+      let decodedUri = uri;
+      try { decodedUri = decodeURIComponent(uri); } catch {}
+      const rawTail = decodedUri.substring(decodedUri.lastIndexOf('/') + 1).split(/[?#]/)[0].trim();
+      const baseName = rawTail || fallbackTitle.trim();
+      const cleaned = baseName.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '_');
+      const safeName = cleaned.toLowerCase().endsWith('.hap')
+        ? cleaned
+        : `${cleaned || 'shared_' + Date.now()}.hap`;
+      const destDir = `${this.context.filesDir}/picked_haps`;
+      try {
+        fs.mkdirSync(destDir);
+      } catch {
+        // ignore if already exists
+      }
+      const destPath = `${destDir}/${safeName}`;
+      const srcFile = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      const dstFile = fs.openSync(destPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        const chunk = new ArrayBuffer(256 * 1024);
+        let readLen = fs.readSync(srcFile.fd, chunk);
+        while (readLen > 0) {
+          fs.writeSync(dstFile.fd, chunk, { length: readLen });
+          readLen = fs.readSync(srcFile.fd, chunk);
+        }
+      } finally {
+        fs.closeSync(srcFile);
+        fs.closeSync(dstFile);
+      }
+      const prevSeq = AppStorage.get<number>('incomingHapSeq') ?? 0;
+      AppStorage.setOrCreate('incomingHapPath', destPath);
+      AppStorage.setOrCreate('incomingHapSeq', prevSeq + 1);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'Staged incoming .hap to %{public}s', destPath);
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'stageIncomingHapUri failed: %{public}s', String(err));
+    }
+  }
+
+  private handleIncomingShareWant(want: Want): void {
+    systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
+      const records = data.getRecords();
+      let candidateUri = '';
+      let candidateTitle = '';
+      for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        const recUri = rec.uri ? String(rec.uri).trim() : '';
+        if (!recUri) continue;
+        let decoded = recUri;
+        try { decoded = decodeURIComponent(recUri); } catch {}
+        const recTitle = rec.title ? String(rec.title).trim() : '';
+        const isHap = decoded.toLowerCase().endsWith('.hap') ||
+          recTitle.toLowerCase().endsWith('.hap') ||
+          rec.utd === 'openharmony.hap';
+        if (isHap) {
+          candidateUri = recUri;
+          candidateTitle = recTitle;
+          break;
+        }
+      }
+      if (candidateUri.length > 0) {
+        this.stageIncomingHapUri(candidateUri, candidateTitle);
+      } else {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Shared data contained no .hap record (count=%{public}d)', records.length);
+      }
+    }).catch((err: Object) => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'systemShare.getSharedData failed: %{public}s', String(err));
+    });
+  }
+
   private handleBootstrapSyncIntent(want: Want): void {
     const rawUri = want.uri ? String(want.uri).trim() : '';
-    if (rawUri.toLowerCase().startsWith('arkdock://pair')) {
+    let decodedRawUri = rawUri;
+    try { decodedRawUri = decodeURIComponent(rawUri); } catch {}
+    const cleanDecoded = decodedRawUri.split(/[?#]/)[0].toLowerCase();
+    const wantType = want.type ? String(want.type).trim().toLowerCase() : '';
+    const isExplicitHapType = wantType === 'openharmony.hap' ||
+      wantType === 'openharmony.package' ||
+      wantType === 'application/vnd.harmonyos.hap' ||
+      wantType === 'application/x-hap';
+    if (want.action === 'ohos.want.action.sendData') {
+      this.handleIncomingShareWant(want);
+    } else if (rawUri.toLowerCase().startsWith('arkdock://pair')) {
       const prevPairSeq = AppStorage.get<number>('incomingPairSeq') ?? 0;
       AppStorage.setOrCreate('incomingPairUri', rawUri);
       AppStorage.setOrCreate('incomingPairSeq', prevPairSeq + 1);
       hilog.info(LOG_DOMAIN, LOG_TAG, 'Received Deep Link pair URI (len=%{public}d)', rawUri.length);
-    } else if (rawUri.length > 0 && decodeURIComponent(rawUri).toLowerCase().endsWith('.arksync')) {
+    } else if (rawUri.length > 0 && cleanDecoded.endsWith('.arksync')) {
       this.stageIncomingArksyncUri(rawUri);
+    } else if (rawUri.length > 0 && (cleanDecoded.endsWith('.hap') || isExplicitHapType)) {
+      this.stageIncomingHapUri(rawUri, '');
     }
     const params = want.parameters;
     if (!params) {
@@ -191,8 +313,16 @@ export default class EntryAbility extends UIAbility {
       windowStage.loadContent('pages/Index').then(() => {
         const main = windowStage.getMainWindowSync();
         this.mainWindow = main;
-        this.updateCutoutInsets(main, main.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT));
-        main.on('avoidAreaChange', this.onCutoutChange);
+        AppStorage.setOrCreate('mainWindow', main);
+        const isDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+        this.applySystemBarStyle(main, isDark);
+        main.setWindowLayoutFullScreen(true).then(() => {
+          this.refreshWindowInsets(main);
+        }).catch((err: Object) => {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowLayoutFullScreen failed: %{public}s', String(err));
+        });
+        this.refreshWindowInsets(main);
+        main.on('avoidAreaChange', this.onAvoidAreaChange);
       }).catch((err: Object) => {
         console.error(`[ArkDock] loadContent failed: ${String(err)}`);
       });
@@ -202,7 +332,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
-    this.mainWindow?.off('avoidAreaChange', this.onCutoutChange);
+    this.mainWindow?.off('avoidAreaChange', this.onAvoidAreaChange);
     this.mainWindow = undefined;
   }
 }

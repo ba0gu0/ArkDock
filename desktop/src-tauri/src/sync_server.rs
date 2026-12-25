@@ -17,7 +17,8 @@ use hyper_util::rt::TokioIo;
 use crate::hdc;
 use crate::lan_net::{detect_lan_entries, LanIfaceEntry};
 use crate::storage;
-pub use crate::sync_ack::{LanPeerInfo, LanSyncStatus, SyncAckPayload};
+pub use crate::sync_ack::{LanPeerInfo, LanQrBeaconEvent, LanSyncStatus, SyncAckPayload};
+use tauri::Emitter;
 
 pub const LAN_DISCOVERY_PORT: u16 = 18995;
 pub const LAN_HTTP_PREFERRED_PORT: u16 = 18996;
@@ -35,6 +36,11 @@ struct LanSyncHub {
 }
 
 static LAN_HUB: OnceLock<LanSyncHub> = OnceLock::new();
+static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+pub fn set_app_handle(handle: tauri::AppHandle) {
+    let _ = APP_HANDLE.set(handle);
+}
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -74,24 +80,16 @@ fn current_lan_snapshot(cache: &NetCache, force: bool) -> (String, Vec<String>, 
     (primary, ips, broadcasts)
 }
 
-fn json_response(status: u16, body: String) -> Response<Full<Bytes>> {
+fn json_response(status: u16, body: String) -> Response<crate::hap_transfer::LanHttpBody> {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    Response::builder()
-        .status(code)
-        .header(CONTENT_TYPE, "application/json; charset=utf-8")
-        .body(Full::new(Bytes::from(body)))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"{}"))))
+    Response::builder().status(code).header(CONTENT_TYPE, "application/json; charset=utf-8")
+        .body(Full::new(Bytes::from(body)).boxed())
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"{}")).boxed()))
 }
 
 fn dispatch_api_route(
-    method: Method,
-    path: String,
-    body: String,
-    remote_ip: String,
-    lan_port: u16,
-    net_cache: NetCache,
-    acks: Arc<Mutex<HashMap<String, SyncAckPayload>>>,
-    peers: Arc<Mutex<HashMap<String, LanPeerInfo>>>,
+    method: Method, path: String, body: String, remote_ip: String, lan_port: u16,
+    net_cache: NetCache, acks: Arc<Mutex<HashMap<String, SyncAckPayload>>>, peers: Arc<Mutex<HashMap<String, LanPeerInfo>>>,
 ) -> (u16, String) {
     let (lan_ip, lan_ips, _) = current_lan_snapshot(&net_cache, false);
     match (method, path.as_str()) {
@@ -127,7 +125,8 @@ fn dispatch_api_route(
         (Method::POST, "/api/sync/pull") => {
             crate::sync_pull::handle_sync_pull_request(&body, &lan_ip, lan_port)
         }
-        (Method::POST, "/api/beacon") => handle_beacon_route(&body, remote_ip, &peers),
+        (Method::POST, "/api/hap/ack") => crate::hap_transfer::handle_hap_ack(&body),
+        (Method::POST, "/api/beacon") => handle_beacon_route(&body, remote_ip, &lan_ip, lan_port, &peers),
         _ => (404, r#"{"ok":false,"error":"not found"}"#.to_string()),
     }
 }
@@ -135,6 +134,8 @@ fn dispatch_api_route(
 fn handle_beacon_route(
     body: &str,
     remote_ip: String,
+    lan_ip: &str,
+    lan_port: u16,
     peers: &Arc<Mutex<HashMap<String, LanPeerInfo>>>,
 ) -> (u16, String) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -142,7 +143,8 @@ fn handle_beacon_route(
     };
     let source = val.get("source").and_then(|v| v.as_str()).unwrap_or("");
     let qr_token = val.get("qrToken").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if (source == "qr" || !qr_token.is_empty()) && !crate::lan_pair::consume_qr_token(qr_token) {
+    let is_qr = source == "qr" || !qr_token.is_empty();
+    if is_qr && !crate::lan_pair::consume_qr_token(qr_token) {
         return (
             401,
             r#"{"ok":false,"error":"一次性扫码令牌已失效或已使用，请在电脑端刷新二维码"}"#.to_string(),
@@ -150,29 +152,48 @@ fn handle_beacon_route(
     }
     let udid = val.get("deviceUdid").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let model = val.get("model").and_then(|v| v.as_str()).unwrap_or("HarmonyOS Device").to_string();
-    let ip = val.get("ip").and_then(|v| v.as_str()).map(String::from).unwrap_or(remote_ip);
+    let clean_remote = remote_ip.strip_prefix("::ffff:").unwrap_or(&remote_ip).to_string();
+    let ip = val.get("ip").and_then(|v| v.as_str()).map(String::from).unwrap_or(clean_remote);
     let port = val.get("port").and_then(|v| v.as_u64()).unwrap_or(18997) as u16;
     let app_version = val.get("appVersion").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let app_version_code = val.get("appVersionCode").and_then(|v| v.as_u64()).filter(|&c| c > 0);
+    let mobile_has_key = val.get("hasLanPairKey").and_then(|v| v.as_bool()).unwrap_or(false);
+    let pair_proof_hex = val.get("pairProofHex").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let mut already_paired = false;
+    let mut pc_proof_hex: Option<String> = None;
     if !udid.is_empty() && !ip.is_empty() {
-        let paired = storage::load_known_devices().iter().any(|k| k.udid.eq_ignore_ascii_case(&udid) && k.bootstrapped);
-        let has_lan_pair_key = crate::lan_pair::get_device_lan_pair_key(&udid).is_some();
+        let mut has_lan_pair_key = crate::lan_pair::get_device_lan_pair_key(&udid).is_some();
+        if is_qr {
+            let verdict = crate::sync_pull::verify_qr_reconnect_proof(&udid, &model, qr_token, mobile_has_key, pair_proof_hex);
+            already_paired = verdict.already_paired;
+            pc_proof_hex = verdict.pc_proof_hex;
+            if !already_paired && has_lan_pair_key {
+                crate::lan_pair::clear_device_lan_pair_key(&udid);
+            }
+            has_lan_pair_key = already_paired;
+        }
+        let paired = already_paired || storage::load_known_devices().iter().any(|k| k.udid.eq_ignore_ascii_case(&udid) && k.bootstrapped);
         let ch = if ip == "127.0.0.1" { "usb_rport" } else { "lan" }.to_string();
         if let Ok(mut map) = peers.lock() {
             map.insert(udid.to_uppercase(), LanPeerInfo {
                 short_udid: hdc::shorten_udid(&udid),
-                device_udid: udid,
-                model,
-                ip,
-                port,
-                paired,
-                has_lan_pair_key,
-                app_version,
-                channel: Some(ch),
-                last_seen_at: now_unix_secs(),
+                device_udid: udid.clone(), model: model.clone(), ip: ip.clone(), port,
+                paired, has_lan_pair_key, app_version, app_version_code, channel: Some(ch), last_seen_at: now_unix_secs(),
             });
         }
+        if is_qr {
+            if let Some(app) = APP_HANDLE.get() {
+                let _ = app.emit("lan-qr-beacon", LanQrBeaconEvent {
+                    device_udid: udid, model, ip, port, already_paired, has_lan_pair_key,
+                });
+            }
+        }
     }
-    (200, r#"{"ok":true}"#.to_string())
+    let resp = serde_json::json!({
+        "ok": true, "alreadyPaired": already_paired, "pcProofHex": pc_proof_hex,
+        "pcIp": lan_ip, "pcPort": lan_port
+    }).to_string();
+    (200, resp)
 }
 
 async fn handle_hyper_request(
@@ -182,30 +203,34 @@ async fn handle_hyper_request(
     net_cache: NetCache,
     acks: Arc<Mutex<HashMap<String, SyncAckPayload>>>,
     peers: Arc<Mutex<HashMap<String, LanPeerInfo>>>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<crate::hap_transfer::LanHttpBody>, Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let collected = match Limited::new(req.into_body(), MAX_HTTP_BODY_BYTES)
-        .collect()
-        .await
-    {
+    let collected = match Limited::new(req.into_body(), MAX_HTTP_BODY_BYTES).collect().await {
         Ok(c) => c,
-        Err(_) => {
-            return Ok(json_response(
-                413,
-                r#"{"ok":false,"error":"request body too large"}"#.to_string(),
-            ));
-        }
+        Err(_) => return Ok(json_response(413, r#"{"ok":false,"error":"request body too large"}"#.to_string())),
     };
     let body = String::from_utf8_lossy(&collected.to_bytes()).trim().to_string();
     let remote_ip = peer_addr.ip().to_string();
-
+    if method == Method::POST && path == "/api/hap/pull" {
+        let res = tokio::task::spawn_blocking(move || crate::hap_transfer::handle_hap_pull_stream(&body))
+            .await
+            .unwrap_or_else(|_| Err((500, r#"{"ok":false,"error":"internal server error"}"#.to_string())));
+        return Ok(match res {
+            Ok((stream, sha)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "application/octet-stream")
+                .header("X-ArkDock-Sha256", sha)
+                .body(stream)
+                .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed())),
+            Err((code, err_body)) => json_response(code, err_body),
+        });
+    }
     let (status, resp_body) = tokio::task::spawn_blocking(move || {
         dispatch_api_route(method, path, body, remote_ip, lan_port, net_cache, acks, peers)
     })
     .await
     .unwrap_or_else(|_| (500, r#"{"ok":false,"error":"internal server error"}"#.to_string()));
-
     Ok(json_response(status, resp_body))
 }
 
@@ -261,23 +286,13 @@ fn ensure_lan_hub() -> &'static LanSyncHub {
     LAN_HUB.get_or_init(|| {
         let initial_entries = detect_lan_entries();
         let net_cache: NetCache = Arc::new(Mutex::new((Instant::now(), initial_entries)));
-        let listener = TcpListener::bind(("0.0.0.0", LAN_HTTP_PREFERRED_PORT))
-            .or_else(|_| TcpListener::bind("0.0.0.0:0"));
-        let acks: Arc<Mutex<HashMap<String, SyncAckPayload>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let peers: Arc<Mutex<HashMap<String, LanPeerInfo>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-
+        let listener = TcpListener::bind(("0.0.0.0", LAN_HTTP_PREFERRED_PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0"));
+        let acks: Arc<Mutex<HashMap<String, SyncAckPayload>>> = Arc::new(Mutex::new(HashMap::new()));
+        let peers: Arc<Mutex<HashMap<String, LanPeerInfo>>> = Arc::new(Mutex::new(HashMap::new()));
         let lan_port = match listener {
             Ok(tcp) => {
                 let port = tcp.local_addr().map(|a| a.port()).unwrap_or(0);
-                spawn_hyper_http_server(
-                    tcp,
-                    port,
-                    Arc::clone(&net_cache),
-                    Arc::clone(&acks),
-                    Arc::clone(&peers),
-                );
+                spawn_hyper_http_server(tcp, port, Arc::clone(&net_cache), Arc::clone(&acks), Arc::clone(&peers));
                 port
             }
             Err(_) => 0,
@@ -374,9 +389,7 @@ pub fn scan_lan_peers() -> LanSyncStatus {
         })
         .to_string();
         let _ = sock.send_to(probe.as_bytes(), ("255.255.255.255", LAN_DISCOVERY_PORT));
-        for bcast in &broadcasts {
-            let _ = sock.send_to(probe.as_bytes(), (bcast.as_str(), LAN_DISCOVERY_PORT));
-        }
+        for bcast in &broadcasts { let _ = sock.send_to(probe.as_bytes(), (bcast.as_str(), LAN_DISCOVERY_PORT)); }
     }
     build_lan_sync_status(false)
 }
@@ -384,18 +397,11 @@ pub fn scan_lan_peers() -> LanSyncStatus {
 pub fn lan_ack_callback_url() -> Option<String> {
     let hub = ensure_lan_hub();
     let (lan_ip, _, _) = current_lan_snapshot(&hub.net_cache, false);
-    if hub.lan_port > 0 && !lan_ip.starts_with("127.") {
-        Some(format!("http://{}:{}/api/ack", lan_ip, hub.lan_port))
-    } else {
-        None
-    }
+    if hub.lan_port > 0 && !lan_ip.starts_with("127.") { Some(format!("http://{}:{}/api/ack", lan_ip, hub.lan_port)) } else { None }
 }
 
 pub fn wait_for_sync_ack(
-    task_id: &str,
-    connect_key: Option<&str>,
-    remote_ack_path: Option<&str>,
-    timeout: Duration,
+    task_id: &str, connect_key: Option<&str>, remote_ack_path: Option<&str>, timeout: Duration,
 ) -> Result<SyncAckPayload, String> {
     let hub = ensure_lan_hub();
     crate::sync_ack::poll_sync_ack(&hub.acks, task_id, connect_key, remote_ack_path, timeout)

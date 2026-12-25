@@ -39,6 +39,7 @@ pub struct DeviceInfo {
     pub hdc_path: String,
     pub bootstrapped: bool,
     pub arkdock_version: Option<String>,
+    pub arkdock_version_code: Option<u64>,
     pub first_transport: Option<String>,
     pub last_transport: Option<String>,
     pub transport_switched: bool,
@@ -50,12 +51,13 @@ pub struct DeviceInfo {
 pub struct BmDumpInfo {
     pub bundle_name: String,
     pub version_name: String,
+    pub version_code: u64,
     pub fingerprint: String,
     pub app_provision_type: String,
     pub app_distribution_type: String,
 }
 
-/// 校验是否为合法的 64 位十六进制鸿蒙硬件 UDID（过滤 USB 序列号或 IP:端口 等临时端点）
+/// 校验是否为合法的 64 位十六进制鸿蒙硬件 UDID
 pub fn is_valid_hardware_udid(udid: &str) -> bool {
     let trimmed = udid.trim();
     trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit())
@@ -63,20 +65,17 @@ pub fn is_valid_hardware_udid(udid: &str) -> bool {
 
 pub fn shorten_udid(udid: &str) -> String {
     let trimmed = udid.trim();
-    if trimmed.len() <= 16 {
-        return trimmed.to_string();
-    }
-    let core = trimmed.trim_end_matches('0');
-    let suffix_src = if core.len() >= 12 { core } else { trimmed };
-    format!("{}…{}", &trimmed[..8], &suffix_src[suffix_src.len() - 6..])
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 16 { return trimmed.to_string(); }
+    let core: Vec<char> = trimmed.trim_end_matches('0').chars().collect();
+    let suffix_src = if core.len() >= 12 { &core } else { &chars };
+    let head: String = chars[..8].iter().collect();
+    let tail: String = suffix_src[suffix_src.len() - 6..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 pub fn classify_transport(connect_key: &str) -> &'static str {
-    if connect_key.contains(':') {
-        "wireless"
-    } else {
-        "usb"
-    }
+    if connect_key.contains(':') { "wireless" } else { "usb" }
 }
 
 /// 带硬超时保护的子进程执行器（同时异步排空 stdout/stderr 管道，避免大输出管道死锁）
@@ -189,13 +188,11 @@ pub fn resolve_hdc_binary() -> Option<PathBuf> {
             return Some(c);
         }
         if !c.is_absolute() {
-            let which_bin = PathBuf::from(if cfg!(windows) { "where.exe" } else { "which" });
-            if let Ok(out) = run_cmd_with_timeout(&which_bin, &["hdc"], Duration::from_secs(2)) {
-                if out.status.success() {
-                    let s = String::from_utf8_lossy(&out.stdout);
-                    let s = s.lines().next().unwrap_or("").trim();
-                    if !s.is_empty() {
-                        return Some(PathBuf::from(s));
+            if let Some(path_env) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_env) {
+                    let hit = dir.join(name);
+                    if hit.is_file() {
+                        return Some(hit);
                     }
                 }
             }
@@ -397,6 +394,7 @@ pub fn list_devices() -> Vec<DeviceInfo> {
                 hdc_path: hdc_str.clone(),
                 bootstrapped: false,
                 arkdock_version: None,
+                arkdock_version_code: None,
                 first_transport: None,
                 last_transport: None,
                 transport_switched: false,

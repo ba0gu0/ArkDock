@@ -2,6 +2,9 @@ export interface StoreApp {
   id: string;
   name: string;
   category?: string;
+  iconUrl?: string;
+  highlights?: Array<string>;
+  screenshots?: Array<string>;
   bundleName: string;
   version: string;
   compat: 'full' | 'trimmed' | 'manual_acl';
@@ -46,6 +49,7 @@ export interface RepoItem {
   url: string;
   builtin: boolean;
   appCount?: number;
+  lastSyncedAt?: number;
 }
 
 export interface CertSlot {

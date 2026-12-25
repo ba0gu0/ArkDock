@@ -294,9 +294,9 @@ pub async fn sync_via_lan(
         emit_bootstrap_step(
             &app,
             45,
-            if need_confirm { "等待手机端拉取并确认…" } else { "等待手机端 App 心跳拉取…" },
+            if need_confirm { "等待手机端拉取并确认…" } else { "局域网加密同步中…" },
             &step1,
-            if need_confirm { "waiting_confirm" } else { "waiting_ack" },
+            if need_confirm { "waiting_confirm" } else { "running" },
         );
         let mut logs = vec![step1];
 

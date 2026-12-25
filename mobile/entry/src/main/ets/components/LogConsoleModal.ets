@@ -3,7 +3,6 @@ import { AppLogEntry } from '../model/UiModels';
 @Component
 export struct LogConsoleModal {
   @Prop logs: Array<AppLogEntry> = [];
-  onCopyForXiaoyi: () => void = () => {};
   onClearLogs: () => void = () => {};
   onClose: () => void = () => {};
 
@@ -42,21 +41,17 @@ export struct LogConsoleModal {
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
           Blank()
-          Button('问小艺排错')
+          Button('清空', { type: ButtonType.Normal })
             .fontSize(11)
             .height(26)
-            .backgroundColor($r('app.color.brand'))
-            .fontColor('#FFFFFF')
-            .onClick(() => this.onCopyForXiaoyi())
-          Button('清空')
-            .fontSize(11)
-            .height(26)
+            .borderRadius(8)
             .backgroundColor($r('app.color.bg_surface'))
             .fontColor($r('app.color.text_secondary'))
             .onClick(() => this.onClearLogs())
-          Button('关闭')
+          Button('关闭', { type: ButtonType.Normal })
             .fontSize(11)
             .height(26)
+            .borderRadius(8)
             .backgroundColor($r('app.color.brand_soft'))
             .fontColor($r('app.color.brand'))
             .onClick(() => this.onClose())

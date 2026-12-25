@@ -42,6 +42,7 @@ export function rememberFocus(): () => void {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement)) return () => {};
   const inQr = Boolean(active.closest("#lanQrBackdrop"));
+  const inPin = Boolean(active.closest("#lanPinBackdrop"));
   const input = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
   const start = input ? active.selectionStart : null;
   const end = input ? active.selectionEnd : null;
@@ -51,6 +52,14 @@ export function rememberFocus(): () => void {
     .find(name => active.hasAttribute(name));
   const value = key ? active.getAttribute(key) : null;
   return () => {
+    const pin = document.getElementById("lanPinBackdrop");
+    if (pin) {
+      const previous = inPin ? document.getElementById(active.id) : null;
+      const firstEmpty = Array.from(pin.querySelectorAll<HTMLInputElement>("#lanPinCells .pin-cell"))
+        .find((el) => !el.value) || pin.querySelector<HTMLElement>("#lanPinCell-0");
+      (previous || firstEmpty)?.focus({ preventScroll: true });
+      return;
+    }
     const qr = document.getElementById("lanQrBackdrop");
     if (qr || inQr) {
       const previous = qr && inQr ? document.getElementById(active.id) : null;

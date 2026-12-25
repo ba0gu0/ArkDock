@@ -93,6 +93,29 @@ pub fn get_device_lan_pair_key(udid: &str) -> Option<String> {
     .filter(|k| k.len() == 64)
 }
 
+pub fn clear_device_lan_pair_key(udid: &str) {
+    let target = udid.trim();
+    if target.is_empty() { return; }
+    let _ = crate::db::with_db(|conn| {
+        conn.execute(
+            "UPDATE known_devices SET lan_pair_key = NULL WHERE LOWER(udid) = LOWER(?1)",
+            &[SqlParam::Text(target)],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn list_all_device_lan_pair_keys() -> Vec<(String, String)> {
+    crate::db::with_db(|conn| {
+        conn.query_map(
+            "SELECT udid, lan_pair_key FROM known_devices WHERE lan_pair_key IS NOT NULL AND LENGTH(lan_pair_key) = 64",
+            &[],
+            |r| (r.get_text(0), r.get_text(1)),
+        )
+    })
+    .unwrap_or_default()
+}
+
 pub fn set_device_lan_pair_key(udid: &str, model: &str, key_hex: &str) -> Result<(), String> {
     let target = udid.trim();
     if target.is_empty() || key_hex.len() != 64 {

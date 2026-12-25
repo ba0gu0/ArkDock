@@ -1,7 +1,10 @@
 import { matchesStoreSelection } from '../store/StoreDownload';
+import { refreshStoreCatalogDetailed } from '../store/StoreMaintenance';
+import { formatDownloadSize, formatDownloadSpeed, HapDownloadProgress } from '../store/SourceUpdater';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { CoreBridge } from '../native/CoreBridge';
+import { HapPicker } from '../local/HapPicker';
 import { HuksVault } from '../security/HuksVault';
 import { ArkDockDb, DbLocalSignRecord, DbRepoRow } from '../storage/ArkDockDb';
 import { CertSlot, ManagedApp, RepoItem, StoreApp } from '../model/UiModels';
@@ -59,8 +62,21 @@ export class IndexActionController {
       return;
     }
     this.ui.busyDownloadId = app.id;
+    this.ui.onDeviceStageText = `正在准备下载 ${app.name}…`;
+    this.ui.downloadPercent = -1;
+    this.ui.downloadSpeedText = '';
+    this.ui.downloadSizeText = '';
     try {
-      const out = await runDownloadAndInspectStoreApp(app, AppStorage.get<string>('sandboxFilesDir') ?? '');
+      const out = await runDownloadAndInspectStoreApp(
+        app,
+        AppStorage.get<string>('sandboxFilesDir') ?? '',
+        (stage: string) => { this.ui.onDeviceStageText = stage; },
+        (p: HapDownloadProgress) => {
+          this.ui.downloadPercent = p.percent;
+          this.ui.downloadSpeedText = formatDownloadSpeed(p.speedBytesPerSec);
+          this.ui.downloadSizeText = formatDownloadSize(p.receivedBytes, p.totalBytes);
+        }
+      );
       if (out.ok) {
         this.bridge.setLocalHapPath(out.localPath);
         this.ui.lastInspectMeta = out.meta;
@@ -73,6 +89,10 @@ export class IndexActionController {
       this.ctrl.showToast(out.toast);
     } finally {
       this.ui.busyDownloadId = '';
+      this.ui.onDeviceStageText = '';
+      this.ui.downloadPercent = -1;
+      this.ui.downloadSpeedText = '';
+      this.ui.downloadSizeText = '';
     }
   }
 
@@ -140,6 +160,11 @@ export class IndexActionController {
       }
     }
     await this.inst.installHapWithCollisionCheck(this.bridge.getLocalHapPath(), targetBn);
+    if (this.ui.installResultState === 'success') {
+      this.bridge.setLocalHapPath('');
+      this.ui.lastInspectMeta = null;
+      this.bridge.setLocalCoexistBundle('');
+    }
     this.ctrl.refreshCacheStats();
   }
 
@@ -173,6 +198,74 @@ export class IndexActionController {
     }
     this.ui.localSignHistory = this.ui.localSignHistory.filter((item: DbLocalSignRecord) => item.id !== rec.id);
     this.ctrl.showToast(`已删除历史记录 ${rec.signedBundleName}`);
+  }
+
+  handleIncomingHapPath(hapPath: string): void {
+    const clean = (hapPath || '').trim();
+    if (!clean) return;
+    this.bridge.setLocalHapPath(clean);
+    this.bridge.setCurrentTab(2);
+    const out = runInspectLocalPath(clean, this.ui.keepOriginalBundle);
+    this.ui.lastInspectMeta = out.meta;
+    this.bridge.setLocalCoexistBundle(out.ok ? out.coexistBundle : '');
+    this.ctrl.refreshCacheStats();
+    this.ctrl.showToast(out.ok ? `已接收外部安装包：${out.toast}` : `已接收安装包，但解析失败：${out.toast}`);
+  }
+
+  async handleShareLocalHap(): Promise<void> {
+    const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+    const path = this.bridge.getLocalHapPath().trim();
+    const title = this.ui.lastInspectMeta?.ok
+      ? `${this.ui.lastInspectMeta.bundleName}_v${this.ui.lastInspectMeta.versionName}.hap`
+      : undefined;
+    const res = await HapPicker.shareHapFile(ctx, path, title);
+    if (!res.ok) {
+      this.ctrl.showToast(`分享失败: ${res.error}`);
+    }
+  }
+
+  async handleShareHistoryItem(rec: DbLocalSignRecord): Promise<void> {
+    const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+    const title = `${rec.signedBundleName}_v${rec.version}.hap`;
+    const res = await HapPicker.shareHapFile(ctx, rec.hapPath, title);
+    if (!res.ok) {
+      this.ctrl.showToast(`分享失败: ${res.error}`);
+    }
+  }
+
+  async handleRefreshRepos(targetRepo?: RepoItem): Promise<void> {
+    if (this.ui.repoRefreshing || this.ui.busyStoreCheck) return;
+    if (!ArkDockDb.isReady()) {
+      this.ctrl.showToast('商店数据库尚未就绪，请稍后重试');
+      return;
+    }
+    if (this.ui.busyDownloadId || this.ui.busyOnDeviceInstall) {
+      this.ctrl.showToast('正在下载或安装应用，请稍后更新软件源');
+      return;
+    }
+    const targetId = targetRepo ? (targetRepo.id || '') : '';
+    this.ui.repoRefreshing = true;
+    this.ui.refreshingRepoId = targetRepo ? (targetRepo.id || targetRepo.url) : '__all__';
+    this.ui.repoSyncFailed = false;
+    this.ui.repoSyncNotice = targetRepo ? `正在更新 ${targetRepo.name}…` : '正在更新全部软件源…';
+    try {
+      const res = await refreshStoreCatalogDetailed(
+        (msg: string) => { this.ui.repoSyncNotice = msg; },
+        undefined,
+        targetId.length > 0 ? targetId : undefined
+      );
+      await this.ctrl.reloadStoreAndManagedFromDb();
+      this.ui.repoSyncFailed = res.failedCount > 0;
+      this.ui.repoSyncNotice = res.message;
+      this.ctrl.showToast(res.message, res.failedCount > 0 ? 'warn' : 'ok');
+    } catch (e) {
+      this.ui.repoSyncFailed = true;
+      this.ui.repoSyncNotice = `软件源更新失败，已保留历史内容：${String(e)}`;
+      this.ctrl.showToast(this.ui.repoSyncNotice, 'err');
+    } finally {
+      this.ui.repoRefreshing = false;
+      this.ui.refreshingRepoId = '';
+    }
   }
 
   async handleRemoveRepo(r: RepoItem): Promise<void> {
@@ -209,7 +302,7 @@ export class IndexActionController {
       return;
     }
     if (this.ui.repos.some((repo: RepoItem) => repo.url === url)) {
-      this.ctrl.showToast('该软件源已添加，可在商店刷新软件源');
+      this.ctrl.showToast('该软件源已添加，请直接点击该源右侧的「更新」');
       return;
     }
     this.ui.storeNotice = '';

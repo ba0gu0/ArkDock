@@ -30,6 +30,8 @@ pub struct LanPeerInfo {
     pub has_lan_pair_key: bool,
     pub app_version: Option<String>,
     #[serde(default)]
+    pub app_version_code: Option<u64>,
+    #[serde(default)]
     pub channel: Option<String>,
     pub last_seen_at: u64,
 }
@@ -43,6 +45,17 @@ pub struct LanSyncStatus {
     pub lan_port: u16,
     pub discovery_port: u16,
     pub peers: Vec<LanPeerInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanQrBeaconEvent {
+    pub device_udid: String,
+    pub model: String,
+    pub ip: String,
+    pub port: u16,
+    pub already_paired: bool,
+    pub has_lan_pair_key: bool,
 }
 
 /// 强制等待手机端 App 回传 ACK（同时监听局域网 HTTP ACK 回调与 HDC 文件回包）

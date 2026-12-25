@@ -237,7 +237,7 @@ impl DbConn {
     }
 }
 
-static DB_INSTANCE: OnceLock<Mutex<DbConn>> = OnceLock::new();
+static DB_INSTANCE: OnceLock<Result<Mutex<DbConn>, String>> = OnceLock::new();
 
 pub fn sqlite_version() -> String {
     rusqlite::version().to_string()
@@ -247,12 +247,17 @@ pub fn with_db<T, F>(f: F) -> Result<T, String>
 where
     F: FnOnce(&DbConn) -> Result<T, String>,
 {
-    let mutex = DB_INSTANCE.get_or_init(|| {
-        let db_path = crate::storage::arkdock_data_dir().join("arkdock.db");
-        let conn = DbConn::open(db_path).expect("failed to initialize ArkDock SQLite database");
-        crate::db_migrate::migrate_legacy_json_if_needed(&conn);
-        Mutex::new(conn)
+    let db_res = DB_INSTANCE.get_or_init(|| {
+        let primary = crate::storage::arkdock_data_dir().join("arkdock.db");
+        let opened = DbConn::open(primary).or_else(|primary_err| {
+            let fallback = std::env::temp_dir().join("arkdock").join("arkdock.db");
+            DbConn::open(fallback)
+                .map_err(|fb_err| format!("{primary_err}；临时回退库也失败: {fb_err}"))
+        })?;
+        crate::db_migrate::migrate_legacy_json_if_needed(&opened);
+        Ok(Mutex::new(opened))
     });
+    let mutex = db_res.as_ref().map_err(Clone::clone)?;
     let guard = mutex
         .lock()
         .map_err(|_| "获取 SQLite 数据库锁失败".to_string())?;

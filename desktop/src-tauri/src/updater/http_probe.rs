@@ -5,71 +5,6 @@ use super::version::{
 use super::{UpdateAssetCandidate, UpdateProbeResult};
 use std::collections::HashSet;
 
-pub fn probe_json_source(
-    source_url: &str,
-    installed_version: Option<&str>,
-) -> Result<UpdateProbeResult, String> {
-    let text = http_get_text(source_url, &[("Accept", "application/json")])?;
-    let val: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("解析 JSON 软件源失败: {e}"))?;
-    let app = val
-        .get("apps")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.first())
-        .unwrap_or(&val);
-    let version = app
-        .get("versionName")
-        .or_else(|| app.get("version"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("latest")
-        .to_string();
-    let hap_url = app
-        .get("hapUrl")
-        .or_else(|| app.get("downloadUrl"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if hap_url.is_empty() {
-        return Err("JSON 软件源中缺少 hapUrl / downloadUrl 字段".to_string());
-    }
-    let asset_name = hap_url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(&hap_url)
-        .rsplit('/')
-        .next()
-        .unwrap_or("app.hap")
-        .to_string();
-    let size_bytes = app.get("sizeBytes").and_then(|v| v.as_u64());
-    let has_update = installed_version
-        .map(|cur| is_newer_version(&version, cur))
-        .unwrap_or(true);
-
-    Ok(UpdateProbeResult {
-        level: "L2".to_string(),
-        provider: "JSON 软件源".to_string(),
-        source_url: source_url.to_string(),
-        repo_slug: app.get("sourceRepo").and_then(|v| v.as_str()).map(String::from),
-        asset_pattern: None,
-        current_version_hint: None,
-        latest_version: version,
-        download_url: hap_url.clone(),
-        asset_name: asset_name.clone(),
-        etag: None,
-        last_modified: None,
-        content_length: size_bytes,
-        sha256_url: None,
-        release_notes: app.get("changelog").and_then(|v| v.as_str()).map(String::from),
-        has_update,
-        candidates: vec![UpdateAssetCandidate {
-            name: asset_name,
-            download_url: hap_url,
-            score: 100,
-            size_bytes,
-        }],
-    })
-}
-
 pub fn probe_direct_hap(
     source_url: &str,
     prev_etag: Option<&str>,
@@ -115,6 +50,7 @@ pub fn probe_direct_hap(
         sha256_url: None,
         release_notes: None,
         has_update: fingerprint_changed || ver_newer,
+        upstream_version_no_hap: None,
         candidates: vec![UpdateAssetCandidate {
             name: asset_name,
             download_url: source_url.to_string(),
@@ -205,6 +141,7 @@ pub fn probe_static_page(
         sha256_url: None,
         release_notes: None,
         has_update,
+        upstream_version_no_hap: None,
         candidates,
     })
 }

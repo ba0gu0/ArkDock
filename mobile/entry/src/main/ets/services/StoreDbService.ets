@@ -62,6 +62,9 @@ export function applyInstalledVersionsToApps(
       id: a.id,
       name: a.name,
       category: a.category,
+      iconUrl: a.iconUrl,
+      highlights: a.highlights,
+      screenshots: a.screenshots,
       bundleName: a.bundleName,
       version: a.version,
       compat: a.compat,
@@ -84,6 +87,22 @@ export function applyInstalledVersionsToApps(
   });
 }
 
+function parseStringArrayJson(raw?: string): Array<string> {
+  if (!raw || raw.trim().length < 2) return [];
+  try {
+    const parsed = JSON.parse(raw) as Array<string>;
+    if (!Array.isArray(parsed)) return [];
+    const out: Array<string> = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const s = typeof parsed[i] === 'string' ? parsed[i].trim() : '';
+      if (s.length > 0) out.push(s);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function mapDbStoreApp(
   row: DbStoreAppRow,
   repoNameMap: Map<string, string>,
@@ -96,13 +115,16 @@ export function mapDbStoreApp(
     id: row.id,
     name: row.name,
     category: cat,
+    iconUrl: (row.iconUrl || '').trim(),
+    highlights: parseStringArrayJson(row.highlightsJson),
+    screenshots: parseStringArrayJson(row.screenshotsJson),
     bundleName: row.bundleName,
     version: verStr,
     compat: 'full',
     hasNativeSo: false,
     aclNote: '',
     summary: row.description || row.bundleName,
-    changelog: `分类：${cat}\n软件源：${repoNameMap.get(row.repoId) || row.sourceType}\n包名：${row.bundleName}`,
+    changelog: '',
     sha256: '',
     sizeLabel: row.sizeLabel || '--',
     downloadUrl: row.downloadUrl,
@@ -139,7 +161,8 @@ export async function loadStoreAndManagedSnapshot(
         name: r.name,
         url: r.url,
         builtin: r.id === 'official-arkdock',
-        appCount: r.appCount
+        appCount: r.appCount,
+        lastSyncedAt: r.lastSyncedAt
       });
     }
     repos = deduped;
@@ -339,6 +362,9 @@ export async function persistSyncedPayloadToStorage(
         sizeLabel: sa.sizeLabel || '--',
         category: sa.category || '开源',
         description: sa.description || '',
+        iconUrl: sa.iconUrl || '',
+        highlightsJson: sa.highlights && sa.highlights.length > 0 ? JSON.stringify(sa.highlights) : '',
+        screenshotsJson: sa.screenshots && sa.screenshots.length > 0 ? JSON.stringify(sa.screenshots) : '',
         downloadUrl: sa.downloadUrl || '',
         sourceType: sa.sourceType || 'arkdock',
         updatedAt: now
@@ -351,7 +377,9 @@ export async function persistSyncedPayloadToStorage(
     for (let i = 0; i < repoIds.length; i++) {
       const rid = repoIds[i];
       const rows = grouped.get(rid) ?? [];
-      await ArkDockDb.replaceRepoApps(rid, rows);
+      if (rows.length > 0) {
+        await ArkDockDb.replaceRepoApps(rid, rows);
+      }
     }
   }
   if (payload?.managedApps && payload.managedApps.length > 0) {
@@ -394,7 +422,7 @@ export async function addCustomRepoAndFetch(name: string, url: string): Promise<
     enabled: true,
     lastSyncedAt: Date.now()
   };
-  const fetched = await SourceUpdater.fetchRepo(repoRow);
+  const fetched = await SourceUpdater.fetchRepo(repoRow, false);
   repoRow.name = fetched.repoName || repoRow.name;
   repoRow.appCount = fetched.apps.length;
   await ArkDockDb.upsertRepo(repoRow);

@@ -22,6 +22,7 @@ import {
   applyThemePref,
   getActiveDevice,
   persistPreferences,
+  registerOverlayRenderer,
   registerRenderer,
   savePref,
   state,
@@ -35,27 +36,51 @@ import { bindAccountEvents, renderAccountTab } from "./views/accountView";
 import { bindBootstrapEvents, renderBootstrapTab } from "./views/bootstrapView";
 import { bindLocalSignEvents, renderLocalSignTab } from "./views/localSignView";
 import { bindModalEvents, renderModalsHtml } from "./views/modalsView";
+import { renderLanPinModal } from "./views/qrPairView";
+import { bindLanPinModalEvents } from "./services/wirelessActions";
 import { bindRenewEvents, renderRenewTab } from "./views/renewView";
 import { bindSettingsEvents, renderSettingsTab } from "./views/settingsView";
-import { bindStoreEvents, renderStoreDrawerHtml, renderStoreTab } from "./views/storeView";
+import {
+  bindStoreDrawerEvents,
+  bindStoreEvents,
+  getStoreGridFingerprint,
+  renderStoreDrawerHtml,
+  renderStoreTab,
+} from "./views/storeView";
 
 let lastRenderedTab: TabId = state.tab;
 let lastRenderedDrawerId: string | null = state.drawerAppId;
+let lastRenderedReadmeId: string | null = state.readmeModalAppId;
+let lastStoreGridFp = "";
 
+function ensureRootHosts(): { shellHost: HTMLElement; overlayHost: HTMLElement } | null {
+  const root = document.getElementById("app");
+  if (!root) return null;
+  let shellHost = document.getElementById("shellHost");
+  let overlayHost = document.getElementById("overlayHost");
+  if (!shellHost || !overlayHost) {
+    root.innerHTML = `<div id="shellHost" class="app-shell"></div><div id="overlayHost"></div>`;
+    shellHost = document.getElementById("shellHost");
+    overlayHost = document.getElementById("overlayHost");
+  }
+  if (!shellHost || !overlayHost) return null;
+  return { shellHost, overlayHost };
+}
 
 function renderActiveTabContent(
   loc: "zh" | "en",
   usbConnected: boolean,
   soonCount: number,
   expiredCount: number,
-  totalCacheMb: string
+  totalCacheMb: string,
+  preserveStoreGrid: boolean
 ): string {
   const activeDevice = getActiveDevice();
   switch (state.tab) {
     case "bootstrap":
       return renderBootstrapTab(loc, activeDevice, usbConnected);
     case "store":
-      return renderStoreTab(loc);
+      return renderStoreTab(loc, preserveStoreGrid);
     case "localsign":
       return renderLocalSignTab(loc, activeDevice);
     case "renew":
@@ -67,26 +92,64 @@ function renderActiveTabContent(
   }
 }
 
+function renderOverlays(): void {
+  const hosts = ensureRootHosts();
+  if (!hosts) return;
+  const { overlayHost } = hosts;
+  const prevDrawerScrollTop =
+    lastRenderedDrawerId === state.drawerAppId
+      ? (overlayHost.querySelector(".drawer-body")?.scrollTop ?? 0)
+      : 0;
+  const prevReadmeScrollTop =
+    lastRenderedReadmeId === state.readmeModalAppId
+      ? (overlayHost.querySelector("#readmeModalBody")?.scrollTop ?? 0)
+      : 0;
+
+  const loc = resolveLocale(state.localePref);
+  overlayHost.innerHTML = `
+    ${renderStoreDrawerHtml()}
+    ${renderModalsHtml()}
+    ${renderLanPinModal(loc)}
+    ${renderInstallSheetHtml()}
+  `;
+
+  const drawerBody = overlayHost.querySelector(".drawer-body");
+  if (drawerBody && prevDrawerScrollTop > 0) drawerBody.scrollTop = prevDrawerScrollTop;
+  const readmeBody = overlayHost.querySelector("#readmeModalBody");
+  if (readmeBody && prevReadmeScrollTop > 0) readmeBody.scrollTop = prevReadmeScrollTop;
+
+  lastRenderedDrawerId = state.drawerAppId;
+  lastRenderedReadmeId = state.readmeModalAppId;
+
+  bindStoreDrawerEvents();
+  bindModalEvents();
+  bindLanPinModalEvents();
+  bindInstallSheetEvents();
+}
+
 function render(): void {
-  const root = document.getElementById("app");
-  if (!root) return;
+  const hosts = ensureRootHosts();
+  if (!hosts) return;
+  const { shellHost } = hosts;
 
   const prevWsScrollTop =
-    lastRenderedTab === state.tab ? (document.querySelector(".ws-body")?.scrollTop ?? 0) : 0;
+    lastRenderedTab === state.tab ? (shellHost.querySelector(".ws-body")?.scrollTop ?? 0) : 0;
   const prevDeviceListScrollTop =
-    lastRenderedTab === state.tab ? (document.querySelector(".device-list-scroll")?.scrollTop ?? 0) : 0;
+    lastRenderedTab === state.tab ? (shellHost.querySelector(".device-list-scroll")?.scrollTop ?? 0) : 0;
   const prevConsoleEl = lastRenderedTab === state.tab ? document.getElementById("consoleBox") : null;
   const prevConsoleScrollTop = prevConsoleEl?.scrollTop ?? 0;
   const prevConsoleAtBottom = prevConsoleEl
     ? prevConsoleEl.scrollHeight - prevConsoleEl.scrollTop - prevConsoleEl.clientHeight < 28
     : true;
-  const prevDrawerScrollTop =
-    lastRenderedDrawerId === state.drawerAppId
-      ? (document.querySelector(".drawer-body")?.scrollTop ?? 0)
-      : 0;
   const restoreFocus = rememberFocus();
 
   const loc = resolveLocale(state.localePref);
+  const nextStoreGridFp = state.tab === "store" ? getStoreGridFingerprint(loc) : "";
+  const prevStoreGridEl =
+    lastRenderedTab === "store" && state.tab === "store" && nextStoreGridFp === lastStoreGridFp
+      ? document.getElementById("storeAppGrid")
+      : null;
+
   const activeDevice = getActiveDevice();
   const usbConnected = Boolean(activeDevice && activeDevice.connected);
   const expiredCount = state.managed.filter((m) => m.status === "expired" || m.daysLeft <= 0).length;
@@ -96,42 +159,41 @@ function render(): void {
   const totalCacheMb = state.managed.reduce((acc, m) => acc + m.cacheMb, 0).toFixed(1);
   const renewBadge = soonCount + expiredCount;
   document.documentElement.lang = loc === "zh" ? "zh-CN" : "en";
-  root.innerHTML = `
-    <div class="app-shell">
-      ${sidebar(loc, renewBadge)}
-      <div class="workspace">
-        ${header(loc)}
-        <main class="ws-body ${state.tab === "bootstrap" ? "ws-body-fixed" : ""}">
-          ${toolchainNotice(loc)}
-          ${state.loggedIn && !state.realName ? `
-            <div class="banner-warn">
-              <div><strong>${loc === "en" ? "Short-Term Mode (14 Days)" : "当前为未实名短周期模式（14 天）"}</strong> · ${loc === "en" ? "Verify real-name identity on Huawei AGC to unlock 365-day profiles seamlessly." : "完成实名后可保留私钥无缝升档 365 天。"}</div>
-              <button class="btn btn-primary btn-sm" id="btnOpenUpgrade">${loc === "en" ? "Check 365d Status" : "校验 365 天"}</button>
-            </div>
-          ` : ""}
-          ${renderActiveTabContent(loc, usbConnected, soonCount, expiredCount, totalCacheMb)}
-        </main>
-      </div>
-
-      ${renderStoreDrawerHtml()}
-      ${renderModalsHtml()}
-      ${renderInstallSheetHtml()}
+  shellHost.innerHTML = `
+    ${sidebar(loc, renewBadge)}
+    <div class="workspace">
+      ${header(loc)}
+      <main class="ws-body ${state.tab === "bootstrap" ? "ws-body-fixed" : ""}">
+        ${toolchainNotice(loc)}
+        ${state.loggedIn && !state.realName ? `
+          <div class="banner-warn">
+            <div><strong>${loc === "en" ? "Short-Term Mode (14 Days)" : "当前为未实名短周期模式（14 天）"}</strong> · ${loc === "en" ? "Verify real-name identity on Huawei AGC to unlock 365-day profiles seamlessly." : "完成实名后可保留私钥无缝升档 365 天。"}</div>
+            <button class="btn btn-primary btn-sm" id="btnOpenUpgrade">${loc === "en" ? "Check 365d Status" : "校验 365 天"}</button>
+          </div>
+        ` : ""}
+        ${renderActiveTabContent(loc, usbConnected, soonCount, expiredCount, totalCacheMb, Boolean(prevStoreGridEl))}
+      </main>
     </div>
   `;
 
-  const wsBody = document.querySelector(".ws-body");
+  if (prevStoreGridEl) {
+    const placeholder = shellHost.querySelector("#storeAppGrid");
+    if (placeholder) {
+      placeholder.replaceWith(prevStoreGridEl);
+    }
+  }
+  lastStoreGridFp = nextStoreGridFp;
+
+  const wsBody = shellHost.querySelector(".ws-body");
   if (wsBody && prevWsScrollTop > 0) wsBody.scrollTop = prevWsScrollTop;
-  const deviceListScroll = document.querySelector(".device-list-scroll");
+  const deviceListScroll = shellHost.querySelector(".device-list-scroll");
   if (deviceListScroll && prevDeviceListScrollTop > 0) deviceListScroll.scrollTop = prevDeviceListScrollTop;
   const consoleBox = document.getElementById("consoleBox");
   if (consoleBox) {
     consoleBox.scrollTop = prevConsoleAtBottom ? consoleBox.scrollHeight : prevConsoleScrollTop;
   }
-  const drawerBody = document.querySelector(".drawer-body");
-  if (drawerBody && prevDrawerScrollTop > 0) drawerBody.scrollTop = prevDrawerScrollTop;
 
   lastRenderedTab = state.tab;
-  lastRenderedDrawerId = state.drawerAppId;
 
   bindShellEvents();
   bindBootstrapEvents();
@@ -140,8 +202,7 @@ function render(): void {
   bindRenewEvents();
   bindAccountEvents();
   bindSettingsEvents();
-  bindModalEvents();
-  bindInstallSheetEvents();
+  renderOverlays();
 
   bindSelectKeys();
   restoreFocus();
@@ -211,6 +272,7 @@ function bindShellEvents(): void {
       const nextTab = btn.dataset.tab as TabId;
       state.tab = nextTab;
       state.drawerAppId = null;
+      state.readmeModalAppId = null;
       render();
       triggerTabAutoSync(nextTab);
     };
@@ -331,4 +393,5 @@ function bindShellEvents(): void {
 }
 
 registerRenderer(render);
+registerOverlayRenderer(renderOverlays);
 void runStartupBootstrap();

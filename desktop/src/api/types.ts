@@ -12,6 +12,7 @@ export interface DeviceInfo {
   hdcPath: string;
   bootstrapped: boolean;
   arkdockVersion?: string;
+  arkdockVersionCode?: number;
   firstTransport?: string;
   lastTransport?: string;
   transportSwitched: boolean;
@@ -20,6 +21,7 @@ export interface DeviceInfo {
 
 export interface BundledMobileInfo {
   versionName: string;
+  versionCode?: number;
   hapPath?: string;
   source?: string;
 }
@@ -51,8 +53,12 @@ export interface SourceAppItem {
   id: string;
   name: string;
   category?: string;
+  stars?: number;
+  iconUrl?: string;
   originalBundleName: string;
   summary: string;
+  highlights?: string[];
+  screenshots?: string[];
   sourceRepo: string;
   license: string;
   versionName: string;
@@ -76,8 +82,19 @@ export interface SourceAppItem {
   installedOnDevice?: boolean;
   installedVersion?: string;
   hasUpdate?: boolean;
+  upstreamVersionNoHap?: string;
   checkStatus?: "idle" | "ok" | "error";
   checkError?: string;
+}
+
+export interface RepoReadmeResult {
+  repoSlug: string;
+  repoUrl: string;
+  rawBaseUrl: string;
+  filename: string;
+  content: string;
+  fromCache?: boolean;
+  cachedAt?: number;
 }
 
 export interface CacheStats {
@@ -93,6 +110,16 @@ export interface RepoSubscription {
   apps: number;
   updated: string;
   builtin: boolean;
+}
+
+export interface SingleSourceSyncResult {
+  url: string; name: string; ok: boolean; appCount: number;
+  preservedHistory: boolean; updated: string; error?: string | null;
+}
+
+export interface SourceSyncResponse {
+  repos: RepoSubscription[]; apps: SourceAppItem[]; results: SingleSourceSyncResult[];
+  succeeded: number; failed: number; summary: string;
 }
 
 export interface ManagedAppRecord {
@@ -135,6 +162,7 @@ export interface LanPeerInfo {
   paired: boolean;
   hasLanPairKey?: boolean;
   appVersion?: string;
+  appVersionCode?: number;
   channel?: string;
   lastSeenAt: number;
 }
@@ -150,6 +178,15 @@ export interface LanPinPairConfirmResult {
   ok: boolean;
   deviceUdid: string;
   message: string;
+}
+
+export interface LanQrBeaconEvent {
+  deviceUdid: string;
+  model: string;
+  ip: string;
+  port: number;
+  alreadyPaired: boolean;
+  hasLanPairKey: boolean;
 }
 
 export interface LanSyncStatus {
@@ -282,6 +319,9 @@ export interface InstallProgressEvent {
   status: "running" | "done" | "error";
   deviceUdid: string;
   connectKey: string;
+  transferPct?: number;
+  transferSpeed?: string;
+  transferSize?: string;
 }
 
 export interface InstallPipelineResult {
@@ -290,6 +330,7 @@ export interface InstallPipelineResult {
   deviceUdid: string;
   connectKey: string;
   installedOnDevice: boolean;
+  pushedToPhone?: boolean;
   summary: string;
 }
 
@@ -316,6 +357,7 @@ export interface UpdateProbeResult {
   sha256Url?: string;
   releaseNotes?: string;
   hasUpdate: boolean;
+  upstreamVersionNoHap?: string;
   candidates: UpdateAssetCandidate[];
 }
 

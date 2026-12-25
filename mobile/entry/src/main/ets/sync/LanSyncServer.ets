@@ -73,6 +73,21 @@ export class LanSyncServer {
     return list;
   }
 
+  static replaceLanDesktopPeer(peer: DesktopPeerInfo): Array<DesktopPeerInfo> {
+    if (peer.lanIp && peer.lanIp !== '127.0.0.1') {
+      const staleKeys: Array<string> = [];
+      LanSyncServer.discoveredDesktops.forEach((existing: DesktopPeerInfo, k: string) => {
+        if (existing.lanIp !== '127.0.0.1' && existing.lanIp !== peer.lanIp) {
+          staleKeys.push(k);
+        }
+      });
+      for (let i = 0; i < staleKeys.length; i++) {
+        LanSyncServer.discoveredDesktops.delete(staleKeys[i]);
+      }
+    }
+    return LanSyncServer.upsertDesktopPeer(peer);
+  }
+
   static removeDesktopPeer(ip: string, port: number): Array<DesktopPeerInfo> {
     LanSyncServer.discoveredDesktops.delete(`${ip}:${port}`);
     const list = LanSyncServer.listDiscoveredDesktops();

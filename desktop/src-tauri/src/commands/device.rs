@@ -13,6 +13,7 @@ pub struct HdcToolchainInfo {
 #[serde(rename_all = "camelCase")]
 pub struct BundledMobileInfo {
     pub version_name: String,
+    pub version_code: u64,
     pub hap_path: Option<String>,
     pub source: String,
 }
@@ -74,6 +75,9 @@ fn enrich_and_record_devices(raw: Vec<hdc::DeviceInfo>) -> Vec<hdc::DeviceInfo> 
             let ver = app_info.version_name.trim().to_string();
             if !ver.is_empty() {
                 d.arkdock_version = Some(ver);
+            }
+            if app_info.version_code > 0 {
+                d.arkdock_version_code = Some(app_info.version_code);
             }
             if !rec.bootstrapped {
                 rec = storage::mark_device_bootstrapped(
@@ -247,6 +251,7 @@ pub async fn get_bundled_mobile_info() -> Result<BundledMobileInfo, String> {
         let resolved = crate::updater::mobile_hap::resolve_best_mobile_hap();
         BundledMobileInfo {
             version_name: resolved.version_name,
+            version_code: resolved.version_code,
             hap_path: resolved.path.map(|p| p.to_string_lossy().to_string()),
             source: resolved.source,
         }

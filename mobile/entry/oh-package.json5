@@ -5,6 +5,9 @@
   "main": "",
   "dependencies": {
     "libarkdock_mobile.so": "file:./src/main/cpp/types/libarkdock_mobile",
-    "libpoc1probe.so": "file:./src/main/cpp/types/libpoc1probe"
-  }
+    "libpoc1probe.so": "file:./src/main/cpp/types/libpoc1probe",
+    "@luvi/lv-markdown-in": "3.4.7"
+  },
+  "devDependencies": {},
+  "dynamicDependencies": {}
 }

@@ -103,9 +103,15 @@ fn parse_bm_dump_output(bundle_name: &str, out: &str) -> Option<BmDumpInfo> {
         })
         .unwrap_or("")
         .to_string();
+    let version_code = val
+        .get("versionCode")
+        .and_then(|v| v.as_u64())
+        .or_else(|| val.get("baseBundleInfo").and_then(|b| b.get("versionCode")).and_then(|v| v.as_u64()))
+        .unwrap_or(0);
     Some(BmDumpInfo {
         bundle_name: bundle_name.to_string(),
         version_name,
+        version_code,
         fingerprint: app_info
             .get("fingerprint")
             .and_then(|v| v.as_str())
@@ -152,6 +158,7 @@ fn parse_debug_batch_output(raw: &str) -> Vec<BmDumpInfo> {
         list.push(BmDumpInfo {
             bundle_name: bundle.to_string(),
             version_name,
+            version_code: 0,
             fingerprint,
             app_provision_type: "debug".to_string(),
             app_distribution_type: "none".to_string(),

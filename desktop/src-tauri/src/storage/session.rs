@@ -2,6 +2,23 @@ use super::arkdock_data_dir;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub fn resolve_user_home_dir() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(h));
+    }
+    if let Some(u) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(u));
+    }
+    if let (Some(d), Some(p)) = (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {
+        if !d.is_empty() && !p.is_empty() {
+            let mut joined = d;
+            joined.push(p);
+            return Some(PathBuf::from(joined));
+        }
+    }
+    None
+}
+
 pub fn resolve_core_cli() -> Option<PathBuf> {
     let exe_suffix = if cfg!(target_os = "windows") { ".exe" } else { "" };
     let bin_name = format!("arkdock-core-cli{exe_suffix}");
@@ -9,6 +26,10 @@ pub fn resolve_core_cli() -> Option<PathBuf> {
     let sidecar_name = format!("arkdock-core-cli-{target_triple}{exe_suffix}");
 
     let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res_dir) = crate::hdc::RESOURCE_DIR.get() {
+        candidates.push(res_dir.join(&bin_name));
+        candidates.push(res_dir.join("resources/toolchains").join(&bin_name));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(&bin_name));
@@ -17,16 +38,19 @@ pub fn resolve_core_cli() -> Option<PathBuf> {
             candidates.push(dir.join("../Resources/resources/toolchains").join(&bin_name));
         }
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    candidates.push(manifest_dir.join("binaries").join(&sidecar_name));
-    candidates.push(
-        manifest_dir
-            .join("..")
-            .join("..")
-            .join("core")
-            .join("build-mac")
-            .join("arkdock_core_cli"),
-    );
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        candidates.push(manifest_dir.join("binaries").join(&sidecar_name));
+        candidates.push(
+            manifest_dir
+                .join("..")
+                .join("..")
+                .join("core")
+                .join("build-mac")
+                .join("arkdock_core_cli"),
+        );
+    }
     candidates.into_iter().find(|p| p.is_file())
 }
 
@@ -88,11 +112,17 @@ pub struct LocalSessionSummary {
 }
 
 pub fn repo_local_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join(".arkdock-local");
-    if dir.exists() { Some(dir) } else { None }
+    #[cfg(debug_assertions)]
+    {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join(".arkdock-local");
+        if dir.exists() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 pub fn active_session_and_autosign_dir() -> (PathBuf, PathBuf) {
