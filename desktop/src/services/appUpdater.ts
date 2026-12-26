@@ -1,8 +1,13 @@
 import { version } from "../../package.json";
 import { resolveLocale, t } from "../i18n";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { getBundledMobileInfo, syncLatestMobileHap } from "../api";
+import {
+  checkDesktopUpdate,
+  getBundledMobileInfo,
+  installDesktopUpdate,
+  onDesktopUpdateProgress,
+  syncLatestMobileHap,
+} from "../api";
 import { requestRender, state } from "../state";
 import { showToast } from "../ui/widgets";
 
@@ -33,7 +38,7 @@ export const appUpdaterState: AppUpdaterState = {
   message: "",
 };
 
-let pendingUpdate: Update | null = null;
+let hasPendingUpdate = false;
 
 async function checkMobile(): Promise<string> {
   const loc = resolveLocale(state.localePref);
@@ -59,64 +64,62 @@ export async function checkForDesktopUpdate(silent = false): Promise<void> {
   info.message = t(loc, "update.checking");
   info.availableVersion = "";
   info.releaseNotes = "";
-  const old = pendingUpdate;
-  pendingUpdate = null;
-  if (old) void old.close().catch(error => console.warn("Update cleanup failed", error));
+  hasPendingUpdate = false;
   if (!silent) requestRender();
 
-  const [desktop, mobile] = await Promise.all([check().then(
-    update => ({ ok: true, update }),
-    (error: unknown) => {
-      console.warn("Unable to check the desktop release", error);
-      return { ok: false, update: null };
-    }
-  ), checkMobile()]);
-  pendingUpdate = desktop.update;
-  if (desktop.update) {
+  const [desktop, mobile] = await Promise.all([
+    checkDesktopUpdate().then(
+      (res) => ({ ok: true, res }),
+      (error: unknown) => {
+        console.warn("Unable to check the desktop release", error);
+        return { ok: false, res: null };
+      }
+    ),
+    checkMobile(),
+  ]);
+  if (desktop.res?.available) {
+    hasPendingUpdate = true;
     info.status = "available";
-    info.availableVersion = desktop.update.version;
-    info.releaseNotes = desktop.update.body || "";
-    info.message = t(loc, "update.available", { version: desktop.update.version });
+    info.availableVersion = desktop.res.version;
+    info.releaseNotes = desktop.res.body || "";
+    info.message = t(loc, "update.available", { version: desktop.res.version });
   } else {
     info.status = desktop.ok ? "up_to_date" : "error";
     info.message = t(loc, desktop.ok ? "update.current" : "update.error", { version });
   }
   info.message = t(loc, "update.summary", { desktop: info.message, mobile });
   requestRender();
-  if (!silent || desktop.update) showToast(info.message);
+  if (!silent || desktop.res?.available) showToast(info.message);
 }
 
 export async function downloadAndInstallDesktopUpdate(): Promise<void> {
-  if (!pendingUpdate || appUpdaterState.status === "downloading") {
+  if (!hasPendingUpdate || appUpdaterState.status === "downloading") {
     return;
   }
   appUpdaterState.status = "downloading";
   appUpdaterState.downloadPct = 0;
-  appUpdaterState.message = `正在下载 v${pendingUpdate.version}…`;
+  appUpdaterState.message = `正在下载 v${appUpdaterState.availableVersion}…`;
   requestRender();
 
-  let downloaded = 0;
-  let contentLength = 0;
+  const unlisten = await onDesktopUpdateProgress((ev) => {
+    if (ev.event === "Started") {
+      appUpdaterState.downloadPct = Math.max(2, ev.pct || 2);
+      requestRender();
+    } else if (ev.event === "Progress") {
+      appUpdaterState.downloadPct = Math.min(99, Math.max(2, ev.pct || 2));
+      appUpdaterState.message = `正在下载 v${appUpdaterState.availableVersion} (${appUpdaterState.downloadPct}%)…`;
+      requestRender();
+    } else if (ev.event === "Finished") {
+      appUpdaterState.status = "installing";
+      appUpdaterState.downloadPct = 100;
+      appUpdaterState.message = "更新包校验通过，即将重启应用…";
+      requestRender();
+    }
+  });
+
   try {
-    await pendingUpdate.downloadAndInstall((event) => {
-      if (event.event === "Started") {
-        contentLength = event.data.contentLength || 0;
-        appUpdaterState.downloadPct = 2;
-        requestRender();
-      } else if (event.event === "Progress") {
-        downloaded += event.data.chunkLength;
-        if (contentLength > 0) {
-          appUpdaterState.downloadPct = Math.min(99, Math.round((downloaded / contentLength) * 100));
-        }
-        appUpdaterState.message = `正在下载 v${pendingUpdate?.version ?? ""} (${appUpdaterState.downloadPct}%)…`;
-        requestRender();
-      } else if (event.event === "Finished") {
-        appUpdaterState.status = "installing";
-        appUpdaterState.downloadPct = 100;
-        appUpdaterState.message = "更新包校验通过，即将重启应用…";
-        requestRender();
-      }
-    });
+    await installDesktopUpdate();
+    hasPendingUpdate = false;
     showToast("更新安装完成，正在重启 ArkDock…");
     await relaunch();
   } catch (err) {
@@ -124,5 +127,7 @@ export async function downloadAndInstallDesktopUpdate(): Promise<void> {
     appUpdaterState.message = `下载或安装更新失败：${String(err)}`;
     requestRender();
     showToast(appUpdaterState.message);
+  } finally {
+    unlisten();
   }
 }

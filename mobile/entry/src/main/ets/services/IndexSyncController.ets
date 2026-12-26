@@ -1,32 +1,17 @@
 import { common } from '@kit.AbilityKit';
 import { parseDesktopQrPayload, QrPairParseResult, scanDesktopPairQr } from '../sync/QrScannerService';
-import {
-  DesktopPeerInfo,
-  probeDesktopInfo,
-  probeFirstReachableDesktop,
-  registerPhoneBeacon,
-  SyncPayload
-} from '../sync/SyncClient';
+import { DesktopPeerInfo, probeDesktopInfo, probeFirstReachableDesktop, registerPhoneBeacon, SyncPayload } from '../sync/SyncClient';
 import { LanSyncServer } from '../sync/LanSyncServer';
-import {
-  buildSyncPreview,
-  executeIncomingEnvelope,
-  IncomingSyncEnvelope,
-  rejectIncomingEnvelope,
-  SyncPreviewInfo
-} from '../sync/SyncCoordinator';
+import { buildSyncPreview, executeIncomingEnvelope, IncomingSyncEnvelope, rejectIncomingEnvelope, SyncPreviewInfo } from '../sync/SyncCoordinator';
 import { ArkDockDb } from '../storage/ArkDockDb';
 import { IndexUiState } from '../state/IndexUiState';
 import { IndexController } from './IndexController';
 import { IndexInstallController } from './IndexInstallController';
 import { openDeveloperOptionsPage, openSystemAboutPage } from './SystemSettingsNavigator';
 import { autoDiscoverHdcdPort } from './LocalFileActionsService';
-import {
-  rememberConnectedDesktop,
-  runDesktopHeartbeat,
-  runEncryptedIncrementalPull
-} from './DesktopHeartbeatService';
+import { rememberConnectedDesktop, runDesktopHeartbeat, runEncryptedIncrementalPull } from './DesktopHeartbeatService';
 import { PendingHapTransferNotice } from './LanHapPullService';
+import { dispatchPendingPairFromHeartbeat, resetPairPollState, startPairFastPoll, stopPairFastPoll } from './LanPairPollService';
 
 export interface IndexSyncBridge {
   getManualPort: () => string;
@@ -88,6 +73,7 @@ export class IndexSyncController {
   }
 
   stopDesktopHeartbeat(): void {
+    stopPairFastPoll();
     if (this.heartbeatTimerId >= 0) {
       clearInterval(this.heartbeatTimerId);
       this.heartbeatTimerId = -1;
@@ -113,7 +99,7 @@ export class IndexSyncController {
     }
     this.livenessBusy = true;
     try {
-      const udid = this.ui.fullDeviceUdid || this.ui.boundDeviceUdid || '';
+      const udid = this.ui.fullDeviceUdid || this.ui.boundDeviceUdid || 'ohos_device';
       const lanPairKey = AppStorage.get<string>('lanPairKey') ?? '';
       const outcome = await runDesktopHeartbeat(
         this.bridge.getDiscoveredDesktops(),
@@ -127,6 +113,19 @@ export class IndexSyncController {
       this.ui.pcActiveLabel = outcome.activeLabel;
       this.bridge.setDiscoveredDesktops(outcome.peers);
 
+      const logCb = (lvl: 'info' | 'ok' | 'warn' | 'err', msg: string): void => { this.ctrl.appendLog(lvl, msg); };
+      if (outcome.online) {
+        dispatchPendingPairFromHeartbeat(
+          outcome.activeHost,
+          outcome.activePort,
+          udid,
+          outcome.pendingPinPair,
+          outcome.pendingPinConfirm,
+          () => { void this.refreshDesktopLiveness(false); },
+          () => (AppStorage.get<string>('lanPairKey') ?? '').length === 64,
+          logCb
+        );
+      }
       if (outcome.online && outcome.syncNeeded && lanPairKey.length === 64 &&
         !this.pullInFlight && !this.ui.busyOnDeviceInstall && !this.ui.repoRefreshing && !this.bridge.getBusySyncAction()) {
         this.pullInFlight = true;
@@ -134,17 +133,14 @@ export class IndexSyncController {
           filesDir: AppStorage.get<string>('sandboxFilesDir') ?? '',
           persistSynced: (p: SyncPayload) => this.ctrl.persistSyncedPayload(p),
           onConfirmEnvelope: (rawEnv: string) => { this.handlePendingSyncEnvelope(rawEnv); },
-          onLog: (lvl: 'info' | 'ok' | 'warn' | 'err', msg: string) => { this.ctrl.appendLog(lvl, msg); },
-          onSyncSummary: (s: string) => { this.ui.lastSyncSummary = s; }
+          onLog: logCb, onSyncSummary: (s: string) => { this.ui.lastSyncSummary = s; }
         }).finally(() => { this.pullInFlight = false; });
       }
       if (outcome.online && outcome.pendingHap && lanPairKey.length === 64 &&
         !this.ui.busyOnDeviceInstall && !this.ui.busyDownloadId && this.bridge.onIncomingPcHap) {
         this.bridge.onIncomingPcHap(outcome.activeHost, outcome.activePort, udid, lanPairKey, outcome.pendingHap);
       }
-    } finally {
-      this.livenessBusy = false;
-    }
+    } finally { this.livenessBusy = false; }
   }
 
   handleUdpPeersUpdated(peers: Array<DesktopPeerInfo>): void {
@@ -398,6 +394,11 @@ export class IndexSyncController {
           this.ui.pcConnectStage = '已连接电脑端，等待 6 位码配对';
           this.ui.pcConnectDetail = `${info.lanIp}:${info.lanPort} · 电脑端将自动弹出配对码验证`;
           this.ctrl.appendLog('ok', `扫码安全连接成功：${info.lanIp}:${info.lanPort}（等待安全配对）`);
+          shouldRefreshAfterQr = true;
+          startPairFastPoll(
+            () => { void this.refreshDesktopLiveness(false); },
+            () => (AppStorage.get<string>('lanPairKey') ?? '').length === 64
+          );
         }
       } else {
         this.ui.pcConnectState = 'error';
@@ -487,6 +488,7 @@ export class IndexSyncController {
   }
 
   async handleResetLanPairKey(): Promise<void> {
+    resetPairPollState();
     AppStorage.setOrCreate('lanPairKey', '');
     if (ArkDockDb.isReady()) {
       await ArkDockDb.setSetting('lanPairKey', '');

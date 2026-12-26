@@ -155,4 +155,4 @@ chmod +x scripts/verify_all.sh
 
 1. **HarmonyOS 任务**（Ubuntu 24.04）：从源码交叉编译 OHOS `arm64-v8a` OpenSSL、原生签名库与 NAPI，构建并校验 `arkdock-mobile-unsigned.hap`。
 2. **三端桌面并行任务**（macOS Apple Silicon / macOS Intel / Windows x64 / Linux x64）：分别拉取并校验对应平台 `hdc` + `libusb`，编译 `arkdock-core-cli` 与原生 `arkdock-hapsigner`，打包同一次运行生成的 HAP，并在隔离环境下实跑 `hdc -v` 与 `arkdock-hapsigner bench-selfsign` 端到端重签验签校验。
-3. **签名与发布任务**（`publish`）：运行仓库单测与资源一致性校验，使用 Actions Secret `TAURI_SIGNING_PRIVATE_KEY` 为 macOS / Windows / Linux 更新包签名、用 `minisign` 复验公钥签名与 `SHA256SUMS`；勾选 `publish=true` 时创建 GitHub Release 并同步更新清单 `updates/preview.json`。
+3. **签名与发布任务**（`publish`）：运行仓库单测与资源一致性校验，使用 Actions Secret `TAURI_SIGNING_PRIVATE_KEY` 为 macOS / Windows / Linux 更新包签名、用 `minisign` 复验公钥签名与 `SHA256SUMS`；勾选 `publish=true` 时创建 GitHub Release 并随附件发布 `latest.json`（不向 `main` 分支回写任何文件）。

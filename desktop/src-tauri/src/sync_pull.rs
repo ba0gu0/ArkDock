@@ -241,6 +241,7 @@ pub fn handle_heartbeat_request(
     } else {
         None
     };
+    let (pending_pin_pair, pending_pin_confirm) = lan_pair::peek_pending_pair_for_heartbeat(&udid);
 
     serde_json::json!({
         "ok": true,
@@ -252,7 +253,9 @@ pub fn handle_heartbeat_request(
         "syncNeeded": sync_needed,
         "pendingTaskId": pending.as_ref().map(|t| t.task_id.clone()),
         "requireConfirm": pending.as_ref().map(|t| t.require_confirm).unwrap_or(false),
-        "pendingHap": pending_hap
+        "pendingHap": pending_hap,
+        "pendingPinPair": pending_pin_pair,
+        "pendingPinConfirm": pending_pin_confirm
     })
     .to_string()
 }

@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const CACHE_TTL: Duration = Duration::from_secs(60);
+const CACHE_TTL: Duration = Duration::from_secs(15);
 const TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Serialize)]
@@ -162,7 +162,10 @@ where
     if !force_refresh {
         if let Ok(guard) = device_cache().lock() {
             if let Some(ts) = guard.cached_at {
-                if ts.elapsed() < CACHE_TTL && guard.last_targets == targets {
+                let has_unverified = guard.cached_devices.iter().any(|d| {
+                    !super::is_valid_hardware_udid(&d.udid) || d.model.starts_with("待授权")
+                });
+                if !has_unverified && ts.elapsed() < CACHE_TTL && guard.last_targets == targets {
                     return guard.cached_devices.clone();
                 }
             }

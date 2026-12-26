@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import config from "../desktop/src-tauri/tauri.conf.json";
@@ -42,7 +42,6 @@ const manifest = {
   },
 };
 const body = JSON.stringify(manifest, null, 2) + "\n";
-const preview = "updates/preview.json";
 const assets = [
   hap, hap + ".sha256", ...installers, "latest.json",
   ...Object.values(targets).flatMap(name => [name, name + ".sig"]),
@@ -50,13 +49,10 @@ const assets = [
 const sums = () => assets.map(name => hash(name) + "  " + name + "\n").join("");
 assert.equal(data(hap + ".sha256").toString().trim(), hash(hap) + "  " + hap);
 if (process.argv[3] === "--generate") {
-  mkdirSync("updates", { recursive: true });
-  writeFileSync(preview, body);
   writeFileSync(resolve(directory, "latest.json"), body);
   writeFileSync(resolve(directory, "SHA256SUMS"), sums());
 } else {
   assert.equal(process.argv[3], tag, "Unexpected release tag");
-  if (process.argv[4] !== "--remote") assert.equal(readFileSync(preview, "utf8"), body);
   assert.equal(data("latest.json").toString(), body);
   assert.equal(data("SHA256SUMS").toString(), sums());
 }

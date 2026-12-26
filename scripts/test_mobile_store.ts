@@ -152,12 +152,14 @@ await test('official remote catalog pulls live remote updates when online and co
   assert.equal(live.length, 2);
   assert.equal(live.some((r: CatalogRow) => r.id === 'remote-new-app'), true);
 });
-await test('ArkDock self-update resolves v2.0.0-rc.3 via versionCode and RC fallback without false up-to-date or downgrade', async () => {
-  const manifestUrl = 'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json';
+await test('ArkDock self-update resolves v2.0.0-rc.3 via Release latest.json and RC fallback without main branch feed', async () => {
+  const stableLatestUrl = 'https://github.com/ba0gu0/ArkDock/releases/latest/download/latest.json';
+  const rc3ManifestUrl = 'https://github.com/ba0gu0/ArkDock/releases/download/v2.0.0-rc.3/latest.json';
   const ghApiUrl = 'https://api.github.com/repos/ba0gu0/ArkDock/releases?per_page=8';
   const rc3Url = 'https://github.com/ba0gu0/ArkDock/releases/download/v2.0.0-rc.3/arkdock-mobile-unsigned.hap';
   const sha = 'a'.repeat(64);
-  routes.set(manifestUrl, JSON.stringify({
+  routes.delete(stableLatestUrl);
+  routes.set(rc3ManifestUrl, JSON.stringify({
     version: '2.0.0-rc.3',
     mobile: { latest_version: '2.0.0', version_code: 2000003, download_url: rc3Url, sha256: sha }
   }));
@@ -167,10 +169,11 @@ await test('ArkDock self-update resolves v2.0.0-rc.3 via versionCode and RC fall
   const fromRc2 = await api.checkArkDockSelfUpdate('2.0.0', 2000002);
   assert.equal(fromRc2.status, 'available');
   assert.equal(fromRc2.latestVersion, '2.0.0-rc.3');
+  assert.equal(fromRc2.sha256, sha);
   const fromRc3 = await api.checkArkDockSelfUpdate('2.0.0', 2000003);
   assert.equal(fromRc3.status, 'up_to_date');
-  // Even without preview.json (GitHub API only, versionCode=0 on remote), RC versionCode inference detects rc.2 -> rc.3
-  routes.delete(manifestUrl);
+  // Even without Release latest.json (GitHub API only, versionCode=0 on remote), RC versionCode inference detects rc.2 -> rc.3
+  routes.delete(rc3ManifestUrl);
   const ghOnlyRc2 = await api.checkArkDockSelfUpdate('2.0.0', 2000002);
   assert.equal(ghOnlyRc2.status, 'available');
   const ghOnlyRc3 = await api.checkArkDockSelfUpdate('2.0.0', 2000003);
@@ -314,6 +317,23 @@ await test('a changed installation invalidates a checked action; never use a mis
   assert.equal((await api.prepareStoreHapForInstall(preChecked, '/fake', noop, true)).ok, true);
   metadata = { ok: true, versionName: '0.12.0', bundleName: 'ren.onekb.openuu' };
   assert.equal((await api.prepareStoreHapForInstall(preChecked, '/fake', noop, true)).ok, false);
+  // Real-world OpenUU v0.13.0-exp.6: upstream tagged prerelease without bumping app.json5 (still 0.12.5)
+  const openuuRealUrl = 'https://github.com/onekb/OpenUU/releases/download/v0.13.0-exp.6/OpenUU-v0.13.0-exp.6-HarmonyOS-unsigned-arm64.hap';
+  api.SourceUpdater.downloadHap = async () => ({ ok: true, bytes: 20 });
+  const openuuReal = {
+    ...preChecked,
+    installedVersion: '0.12.5',
+    checkedVersion: '0.13.0-exp.6',
+    checkedUrl: openuuRealUrl,
+    hasUpdate: true
+  };
+  metadata = { ok: true, versionName: '0.12.5', bundleName: 'ren.onekb.openuu' };
+  assert.equal((await api.prepareStoreHapForInstall(openuuReal, '/fake', noop, true)).ok, true);
+  // Real downgrade (0.12.0 < installed 0.12.5) or wrong bundleName is still strictly blocked
+  metadata = { ok: true, versionName: '0.12.0', bundleName: 'ren.onekb.openuu' };
+  assert.equal((await api.prepareStoreHapForInstall(openuuReal, '/fake', noop, true)).ok, false);
+  metadata = { ok: true, versionName: '0.12.5', bundleName: 'com.evil.spoof' };
+  assert.equal((await api.prepareStoreHapForInstall(openuuReal, '/fake', noop, true)).ok, false);
 });
 await test('web release discovery succeeds even when api.github.com is rate-limited', async () => {
   const dshProject = 'ccch1mneyyy/dsh-Go';

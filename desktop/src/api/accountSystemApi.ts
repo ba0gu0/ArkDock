@@ -182,3 +182,39 @@ export async function getDatabaseInfo(): Promise<DatabaseInfo | null> {
 export async function exportDiagnosticReport(content: string): Promise<string> {
   return await callBackend<string>("export_diagnostic_report", { content });
 }
+
+export interface DesktopUpdateCheckResult {
+  available: boolean;
+  version: string;
+  body: string;
+}
+
+export interface DesktopUpdateProgressEvent {
+  event: "Started" | "Progress" | "Finished";
+  downloaded: number;
+  contentLength?: number | null;
+  pct: number;
+}
+
+export async function checkDesktopUpdate(): Promise<DesktopUpdateCheckResult> {
+  return await callBackend<DesktopUpdateCheckResult>("check_desktop_update");
+}
+
+export async function installDesktopUpdate(): Promise<void> {
+  await callBackend<void>("install_desktop_update");
+}
+
+export async function onDesktopUpdateProgress(
+  handler: (ev: DesktopUpdateProgressEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    return await listen<DesktopUpdateProgressEvent>("desktop-update-progress", (event) => {
+      if (event.payload) handler(event.payload);
+    });
+  } catch (err) {
+    console.warn("订阅 desktop-update-progress 事件失败:", err);
+    return () => {};
+  }
+}

@@ -41,6 +41,15 @@ echo "Mobile HAP SHA-256: $(cat "${MOBILE_HAP_DST}.sha256")"
 echo "=== [3/4] 构建桌面端 macOS 正式包 (.app + .dmg) ==="
 bash scripts/prepare_hdc.sh
 export RUSTFLAGS="--remap-path-prefix=${HOME}=/build${RUSTFLAGS:+ ${RUSTFLAGS}}"
+if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"ArkDock Dev"'; then
+    export APPLE_SIGNING_IDENTITY="ArkDock Dev"
+    echo "[Sign] 使用本机钥匙串稳定证书: ArkDock Dev"
+  else
+    export APPLE_SIGNING_IDENTITY="-"
+    echo "[Sign] 使用 ad-hoc 绑定签名 (Identifier=dev.arkdock.desktop + Info.plist)"
+  fi
+fi
 if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   (cd desktop && bun run tauri build --config src-tauri/tauri.portable.json --config '{"bundle":{"createUpdaterArtifacts":true}}')
 else
@@ -58,6 +67,17 @@ REQUIRED_FILES=(
   "$APP_BUNDLE/Contents/Resources/resources/mobile/arkdock-mobile-unsigned.hap"
   "$APP_BUNDLE/Contents/Resources/resources/toolchains/OpenHarmonyApplication.pem"
 )
+
+if ! grep -q "NSLocalNetworkUsageDescription" "$APP_BUNDLE/Contents/Info.plist"; then
+  echo "[FAIL] Info.plist 缺少 NSLocalNetworkUsageDescription（macOS Sequoia 本地网络权限声明）"
+  exit 1
+fi
+SIGN_INFO="$(codesign -dvvv "$APP_BUNDLE" 2>&1 || true)"
+if ! echo "$SIGN_INFO" | grep -q "Identifier=dev.arkdock.desktop"; then
+  echo "[FAIL] ArkDock.app 代码签名未绑定 dev.arkdock.desktop："
+  echo "$SIGN_INFO"
+  exit 1
+fi
 
 env -i PATH=/usr/bin:/bin HOME="$BUILD_DIR" \
   "$APP_BUNDLE/Contents/Resources/resources/hdc-runtime/hdc" -v

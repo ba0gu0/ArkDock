@@ -126,6 +126,8 @@ fn dispatch_api_route(
             crate::sync_pull::handle_sync_pull_request(&body, &lan_ip, lan_port)
         }
         (Method::POST, "/api/hap/ack") => crate::hap_transfer::handle_hap_ack(&body),
+        (Method::POST, "/api/pair/offer") => crate::lan_pair::handle_phone_pair_offer(&body),
+        (Method::POST, "/api/pair/confirm-ack") => crate::lan_pair::handle_phone_pair_confirm_ack(&body),
         (Method::POST, "/api/beacon") => handle_beacon_route(&body, remote_ip, &lan_ip, lan_port, &peers),
         _ => (404, r#"{"ok":false,"error":"not found"}"#.to_string()),
     }

@@ -237,9 +237,7 @@ struct MobileRelease {
 
 impl MobileRelease {
     fn official() -> Result<Self, String> {
-        use super::url_http::http_get_text;
-        let url = "https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json";
-        let body = http_get_text(url, &[])?;
+        let (_, body) = super::release_feed::fetch_official_arkdock_manifest()?;
         Self::parse_manifest(&body)
     }
 
@@ -421,16 +419,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a published preview and network"]
+    #[ignore = "requires a published GitHub release and network"]
     fn live_mobile_release() {
         let release = super::MobileRelease::official().unwrap();
-        let local = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"), "/../../updates/preview.json"
-        )).unwrap();
-        let expected = super::MobileRelease::parse_manifest(&local).unwrap();
-        assert_eq!(release.sha256, expected.sha256);
-        assert_eq!(release.download_url, expected.download_url);
-        assert_eq!(release.latest_version, expected.latest_version);
+        assert_eq!(release.sha256.len(), 64);
+        assert!(release.download_url.starts_with("https://github.com/ba0gu0/ArkDock/releases/download/"));
+        assert!(!release.latest_version.is_empty());
     }
 
     #[test]

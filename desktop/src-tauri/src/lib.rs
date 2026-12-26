@@ -7,6 +7,7 @@ mod hap_transfer;
 mod hdc;
 mod lan_net;
 mod lan_pair;
+mod lan_pair_poll;
 mod storage;
 mod sync_ack;
 mod sync_pull;
@@ -108,6 +109,8 @@ pub fn run() {
             commands::device::get_hdc_toolchain_info,
             commands::device::get_bundled_mobile_info,
             commands::device::sync_latest_mobile_hap,
+            commands::updater::check_desktop_update,
+            commands::updater::install_desktop_update,
             commands::system::get_app_preferences,
             commands::system::save_app_preferences,
             commands::account::get_p12_path,

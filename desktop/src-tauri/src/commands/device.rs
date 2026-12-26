@@ -110,29 +110,31 @@ fn enrich_and_record_devices(raw: Vec<hdc::DeviceInfo>) -> Vec<hdc::DeviceInfo> 
     out
 }
 
+fn refresh_devices_and_rports(force: bool) -> Vec<hdc::DeviceInfo> {
+    let devices = hdc::auto_reconnect::get_or_refresh_enriched_devices(force, enrich_and_record_devices);
+    // 为所有在线 USB/无线调试设备维护反向端口转发 (手机 127.0.0.1:18996 -> PC :18996)
+    let mut active_keys: Vec<String> = Vec::new();
+    for d in &devices {
+        if !d.connect_key.trim().is_empty() && !active_keys.contains(&d.connect_key) {
+            active_keys.push(d.connect_key.clone());
+        }
+        if let Some(uk) = &d.usb_key {
+            if !uk.trim().is_empty() && !active_keys.contains(uk) {
+                active_keys.push(uk.clone());
+            }
+        }
+    }
+    let pc_port = crate::sync_server::active_lan_port();
+    hdc::sync_rports_for_online_targets(&active_keys, pc_port);
+    devices
+}
+
 #[tauri::command]
 pub async fn detect_hdc_devices(force_refresh: Option<bool>) -> Result<Vec<hdc::DeviceInfo>, String> {
     let force = force_refresh.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let devices = hdc::auto_reconnect::get_or_refresh_enriched_devices(force, enrich_and_record_devices);
-        // 为所有在线 USB/无线调试设备维护反向端口转发 (手机 127.0.0.1:18996 -> PC :18996)
-        let mut active_keys: Vec<String> = Vec::new();
-        for d in &devices {
-            if !d.connect_key.trim().is_empty() && !active_keys.contains(&d.connect_key) {
-                active_keys.push(d.connect_key.clone());
-            }
-            if let Some(uk) = &d.usb_key {
-                if !uk.trim().is_empty() && !active_keys.contains(uk) {
-                    active_keys.push(uk.clone());
-                }
-            }
-        }
-        let pc_port = crate::sync_server::active_lan_port();
-        hdc::sync_rports_for_online_targets(&active_keys, pc_port);
-        devices
-    })
-    .await
-    .map_err(|e| format!("后台设备探测线程异常: {e}"))
+    tauri::async_runtime::spawn_blocking(move || refresh_devices_and_rports(force))
+        .await
+        .map_err(|e| format!("后台设备探测线程异常: {e}"))
 }
 
 #[tauri::command]
@@ -170,7 +172,17 @@ pub async fn remove_known_device(udid: String) -> Result<Vec<storage::KnownDevic
 pub async fn connect_wireless_device(addr: String) -> Result<Vec<hdc::DeviceInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         hdc::connect_wireless(&addr)?;
-        Ok(hdc::auto_reconnect::get_or_refresh_enriched_devices(true, enrich_and_record_devices))
+        let want = addr.trim().to_string();
+        for _ in 0..5 {
+            if hdc::list_raw_targets()
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&want))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        Ok(refresh_devices_and_rports(true))
     })
     .await
     .map_err(|e| format!("无线连接线程异常: {e}"))?
@@ -180,7 +192,7 @@ pub async fn connect_wireless_device(addr: String) -> Result<Vec<hdc::DeviceInfo
 pub async fn disconnect_wireless_device(addr: String) -> Result<Vec<hdc::DeviceInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         hdc::disconnect_wireless(&addr)?;
-        Ok(hdc::auto_reconnect::get_or_refresh_enriched_devices(true, enrich_and_record_devices))
+        Ok(refresh_devices_and_rports(true))
     })
     .await
     .map_err(|e| format!("断开无线连接线程异常: {e}"))?

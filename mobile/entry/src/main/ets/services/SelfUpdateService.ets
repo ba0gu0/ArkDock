@@ -9,7 +9,7 @@ import { computeFileSha256Hex, IncomingHapGuide } from './LanHapPullService';
 
 const ARKDOCK_REPO = 'ba0gu0/ArkDock';
 const ARKDOCK_HAP_NAME = 'arkdock-mobile-unsigned.hap';
-const ARKDOCK_MANIFEST_URL = 'https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json';
+const ARKDOCK_LATEST_MANIFEST_URL = 'https://github.com/ba0gu0/ArkDock/releases/latest/download/latest.json';
 
 export interface SelfUpdateCandidate {
   version: string;
@@ -245,6 +245,16 @@ export function isSelfUpdateNewer(best: SelfUpdateCandidate, currentVersion: str
   return compareVersions(best.version, effectiveCur) > 0;
 }
 
+async function fetchReleaseManifestByTag(tag: string): Promise<SelfUpdateCandidate | null> {
+  const clean = tag.trim();
+  if (!clean || clean.includes('/') || clean.includes('..') || clean.includes('?') || clean.includes('#')) {
+    return null;
+  }
+  const url = `https://github.com/${ARKDOCK_REPO}/releases/download/${encodeURIComponent(clean)}/latest.json`;
+  const resp = await httpGetString(url, 'application/json');
+  return resp.code === 200 ? parseArkDockPreviewManifest(resp.body) : null;
+}
+
 export async function checkArkDockSelfUpdate(
   currentVersion: string,
   currentVersionCode: number = 0
@@ -252,7 +262,7 @@ export async function checkArkDockSelfUpdate(
   const cur = normalizeVersionStr(currentVersion || '2.0.0');
   const displayCur = inferInstalledEffectiveVersion(cur, currentVersionCode);
   const responses: Array<HttpGetResult> = await Promise.all([
-    httpGetString(ARKDOCK_MANIFEST_URL, 'application/json'),
+    httpGetString(ARKDOCK_LATEST_MANIFEST_URL, 'application/json'),
     httpGetString(`https://api.github.com/repos/${ARKDOCK_REPO}/releases?per_page=8`, 'application/vnd.github+json')
   ]);
   const manifestResp = responses[0];
@@ -261,6 +271,19 @@ export async function checkArkDockSelfUpdate(
   let ghCand = apiResp.code === 200 ? parseArkDockGitHubReleases(apiResp.body, manifestCand) : null;
   if (!ghCand) {
     ghCand = await fetchReleaseFromGitHubWeb(manifestCand);
+  }
+  if (ghCand && (ghCand.versionCode <= 0 || ghCand.sha256.length !== 64) && ghCand.releaseTag) {
+    const tagManifest = await fetchReleaseManifestByTag(ghCand.releaseTag);
+    if (tagManifest && tagManifest.downloadUrl === ghCand.downloadUrl) {
+      ghCand = {
+        version: tagManifest.version || ghCand.version,
+        versionCode: tagManifest.versionCode > 0 ? tagManifest.versionCode : ghCand.versionCode,
+        releaseTag: ghCand.releaseTag,
+        downloadUrl: ghCand.downloadUrl,
+        sha256: tagManifest.sha256 || ghCand.sha256,
+        sizeLabel: ghCand.sizeLabel !== '--' ? ghCand.sizeLabel : tagManifest.sizeLabel
+      };
+    }
   }
   let best: SelfUpdateCandidate | null = ghCand;
   if (manifestCand && (!best || isCandidateNewer(manifestCand, best))) {

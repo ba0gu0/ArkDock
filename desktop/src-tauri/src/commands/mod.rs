@@ -9,3 +9,4 @@ pub mod store;
 pub mod sync;
 pub(crate) mod sync_envelope;
 pub mod system;
+pub mod updater;

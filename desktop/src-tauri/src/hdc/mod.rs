@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod auto_reconnect;
 pub mod discover;
+pub mod wireless;
 
 pub use apps::{
     bm_dump_bundle, ensure_rport_to_pc, install_hap, launch_app, list_device_debug_apps,
@@ -9,6 +10,7 @@ pub use apps::{
 };
 pub use auto_reconnect::BackgroundDiscoverResult;
 pub use discover::{discover_wireless_hdc_devices, DiscoveredWirelessHdc};
+pub use wireless::{connect_wireless, disconnect_wireless};
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -420,48 +422,6 @@ pub fn resolve_live_connect_key(udid_or_key: Option<&str>) -> Option<String> {
         return Some(q.to_string());
     }
     devices.into_iter().next().map(|d| d.connect_key)
-}
-
-/// 通过 hdc tconn 连接无线调试设备（带 8 秒硬超时保护）
-pub fn connect_wireless(addr: &str) -> Result<String, String> {
-    let trimmed = addr.trim();
-    if !trimmed.contains(':') {
-        return Err("请输入合法的无线调试地址，格式为 IP:端口（如 192.168.1.25:38911）".to_string());
-    }
-    let hdc = resolve_hdc_binary().ok_or_else(|| "未找到可用的 hdc 可执行文件".to_string())?;
-    let out = run_cmd_with_timeout(&hdc, &["tconn", trimmed], Duration::from_secs(8))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let combined = format!("{stdout} {stderr}").trim().to_string();
-    if out.status.success() && !combined.to_lowercase().contains("fail") {
-        auto_reconnect::clear_manual_disconnect(trimmed);
-        auto_reconnect::invalidate_device_cache();
-        Ok(if combined.is_empty() {
-            format!("已连接无线设备 {trimmed}")
-        } else {
-            combined
-        })
-    } else {
-        Err(format!("无线连接失败：{combined}"))
-    }
-}
-
-/// 断开指定无线调试设备连接（带 6 秒超时保护）
-pub fn disconnect_wireless(addr: &str) -> Result<String, String> {
-    let trimmed = addr.trim();
-    if trimmed.is_empty() {
-        return Err("无线地址不能为空".to_string());
-    }
-    let hdc = resolve_hdc_binary().ok_or_else(|| "未找到可用的 hdc 可执行文件".to_string())?;
-    let out = run_cmd_with_timeout(&hdc, &["tconn", trimmed, "-remove"], Duration::from_secs(6))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() {
-        auto_reconnect::mark_manually_disconnected(trimmed);
-        auto_reconnect::invalidate_device_cache();
-        Ok(stdout)
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
 }
 
 #[cfg(test)]

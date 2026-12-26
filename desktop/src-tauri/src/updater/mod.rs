@@ -3,6 +3,7 @@ pub mod github_probe;
 pub mod http_probe;
 pub mod mobile_hap;
 pub mod providers;
+pub mod release_feed;
 pub mod signer;
 pub mod source_io;
 pub mod source_sync;

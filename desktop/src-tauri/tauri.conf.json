@@ -5,7 +5,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc0MDRFRDREQzA1QkQ3NUIKUldSYjExdkFUZTBFZExHaHBXTlRkL0RZU1pOZEYwQ0pkc1p5and6TExYK3VGQkVyeFV6K2pETk4K",
-      "endpoints": ["https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json"]
+      "endpoints": ["https://github.com/ba0gu0/ArkDock/releases/latest/download/latest.json"]
     }
   },
   "identifier": "dev.arkdock.desktop",

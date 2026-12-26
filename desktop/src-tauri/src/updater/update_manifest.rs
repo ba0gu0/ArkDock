@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_json_preserves_rc_version_for_mobile_asset() {
+    fn latest_json_preserves_rc_version_for_mobile_asset() {
         let raw = r#"{
           "version": "2.0.0-rc.2",
           "mobile": {
@@ -426,7 +426,7 @@ mod tests {
           }
         }"#;
         let out = parse_update_json_manifest(
-            "https://raw.githubusercontent.com/ba0gu0/ArkDock/main/updates/preview.json",
+            "https://github.com/ba0gu0/ArkDock/releases/download/v2.0.0-rc.2/latest.json",
             raw,
             Some("2.0.0-rc.1"),
             None,

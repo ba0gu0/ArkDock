@@ -5,6 +5,12 @@ import { LanSyncServer } from '../sync/LanSyncServer';
 import { DesktopPeerInfo, getSelfSignatureIdentity, parseSyncJson, postLanAck, SyncPayload } from '../sync/SyncClient';
 import { IncomingSyncEnvelope } from '../sync/SyncCoordinator';
 import { parsePendingHapNotice, PendingHapTransferNotice } from './LanHapPullService';
+import {
+  parsePendingPinConfirm,
+  parsePendingPinPair,
+  PendingPinConfirmNotice,
+  PendingPinPairNotice
+} from './LanPairPollService';
 
 export interface DesktopHeartbeatOutcome {
   online: boolean;
@@ -18,6 +24,8 @@ export interface DesktopHeartbeatOutcome {
   pendingTaskId: string;
   requireConfirm: boolean;
   pendingHap: PendingHapTransferNotice | null;
+  pendingPinPair: PendingPinPairNotice | null;
+  pendingPinConfirm: PendingPinConfirmNotice | null;
 }
 
 export interface PullSyncResult {
@@ -39,6 +47,8 @@ interface HeartbeatReply {
   pendingTaskId: string;
   requireConfirm: boolean;
   pendingHap: PendingHapTransferNotice | null;
+  pendingPinPair: PendingPinPairNotice | null;
+  pendingPinConfirm: PendingPinConfirmNotice | null;
 }
 
 interface CandidateEndpoint {
@@ -114,7 +124,9 @@ async function postHeartbeatOnce(
       syncNeeded: Boolean(data['syncNeeded']),
       pendingTaskId: data['pendingTaskId'] ? String(data['pendingTaskId']) : '',
       requireConfirm: Boolean(data['requireConfirm']),
-      pendingHap: parsePendingHapNotice(data['pendingHap'])
+      pendingHap: parsePendingHapNotice(data['pendingHap']),
+      pendingPinPair: parsePendingPinPair(data['pendingPinPair']),
+      pendingPinConfirm: parsePendingPinConfirm(data['pendingPinConfirm'])
     };
   } catch {
     return null;
@@ -293,7 +305,9 @@ export async function runDesktopHeartbeat(
         syncNeeded: reply.syncNeeded,
         pendingTaskId: reply.pendingTaskId,
         requireConfirm: reply.requireConfirm,
-        pendingHap: reply.pendingHap
+        pendingHap: reply.pendingHap,
+        pendingPinPair: reply.pendingPinPair,
+        pendingPinConfirm: reply.pendingPinConfirm
       };
     } else {
       LanSyncServer.removeDesktopPeer(c.ip, c.port);
@@ -314,7 +328,9 @@ export async function runDesktopHeartbeat(
     syncNeeded: false,
     pendingTaskId: '',
     requireConfirm: false,
-    pendingHap: null
+    pendingHap: null,
+    pendingPinPair: null,
+    pendingPinConfirm: null
   };
 }
 

@@ -1,11 +1,11 @@
-import { storeDownloadUrl } from '../store/StoreDownload';
+import { isDownloadedUpdateCompatible, storeDownloadUrl } from '../store/StoreDownload';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CoreBridge, HapMetaResult } from '../native/CoreBridge';
 import { ArkDockDb } from '../storage/ArkDockDb';
 import { githubProject, isVersion } from '../store/StoreRelease';
 import { isUpdateManifestUrl } from '../store/UpdateManifest';
-import { isNewerVersion, isPrereleaseVersion } from '../utils/VersionUtil';
+import { isPrereleaseVersion } from '../utils/VersionUtil';
 import { HapDownloadProgress, SourceUpdater } from '../store/SourceUpdater';
 import { HdcClient } from '../hdc/HdcClient';
 import { DevEcoOAuthService, extractUdidFromBmOutput } from '../provision/DevEcoOAuthService';
@@ -481,9 +481,7 @@ export async function prepareStoreHapForInstall(
       error: `安装包解析失败: ${meta.error}`
     };
   }
-  if (app.hasUpdate && (meta.bundleName !== app.bundleName || !app.checkedVersion || !isVersion(meta.versionName, false) ||
-    !isNewerVersion(meta.versionName, app.installedVersion || '') ||
-    !CoreBridge.matchesExpectedHapVersion(meta.versionName, app.checkedVersion))) {
+  if (!isDownloadedUpdateCompatible(meta.bundleName, meta.versionName, app, url)) {
     return { ok: false, localPath: '', downloadedBytes, bundleName: '',
       error: `下载包的包名或版本与检查结果不符（包内 ${meta.bundleName} v${meta.versionName}，预期 ${app.bundleName} v${app.checkedVersion}），已停止更新。` };
   }

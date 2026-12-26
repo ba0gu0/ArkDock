@@ -1,6 +1,7 @@
 import {
   confirmLanPinPair,
   connectWirelessDevice,
+  detectDevices,
   disconnectWirelessDevice,
   discoverWirelessHdc,
   listKnownDevices,
@@ -12,6 +13,7 @@ import {
 } from "../api";
 import { requestRender, state } from "../state";
 import { setTaskStatus, showToast } from "../ui/widgets";
+import { triggerImmediateDeviceRefresh } from "./bootstrapEvents";
 import { syncCurrentDeviceAppsAndRefresh } from "./installFlow";
 
 let lanPinInitInFlight = false;
@@ -25,16 +27,16 @@ export async function initiateLanPinPair(params: {
 }): Promise<void> {
   if (state.busyBootstrap || state.lanPinPair?.busy || lanPinInitInFlight) return;
   const { peerIp, peerPort, deviceUdid, model, autoFromQr } = params;
-  if (!peerIp || !deviceUdid) return;
+  if (!deviceUdid) return;
   lanPinInitInFlight = true;
   state.showQrModal = false;
-  setTaskStatus("请求手机生成 6 位配对码…", `${peerIp}:${peerPort}`, 25, false);
+  setTaskStatus("等待手机端响应生成 6 位配对码…", model || "HarmonyOS Device", 25, false);
   requestRender();
   try {
-    const init = await startLanPinPair({ peerIp, peerPort, deviceUdid });
+    const init = await startLanPinPair({ peerIp: peerIp || "lan", peerPort: peerPort || 18996, deviceUdid });
     state.lanPinPair = {
-      peerIp,
-      peerPort,
+      peerIp: peerIp || "lan",
+      peerPort: peerPort || 18996,
       deviceUdid,
       model: model || "HarmonyOS Device",
       sessionId: init.sessionId,
@@ -47,6 +49,7 @@ export async function initiateLanPinPair(params: {
     setTaskStatus("等待输入手机 6 位配对码", model || "HarmonyOS Device", 50, false);
     showToast("手机屏幕已显示 6 位配对码，请在 60 秒内输入完成安全配对");
   } catch (e) {
+    setTaskStatus("局域网配对未响应", String(e).slice(0, 32), 100, false);
     showToast(autoFromQr ? `已扫码发现设备，但自动发起配对失败：${String(e)}` : `发起局域网配对失败：${String(e)}`);
   } finally {
     lanPinInitInFlight = false;
@@ -158,23 +161,26 @@ export async function doWirelessConnect(addr: string): Promise<void> {
     const devs = await connectWirelessDevice(trimmed);
     state.devices = devs;
     state.knownDevices = await listKnownDevices();
-    const connectedDev = devs.find((d) => d.wirelessAddr === trimmed || d.connectKey === trimmed);
+    const connectedDev = devs.find(
+      (d) =>
+        d.wirelessAddr?.toLowerCase() === trimmed.toLowerCase() ||
+        d.connectKey.toLowerCase() === trimmed.toLowerCase()
+    );
     if (connectedDev) {
       state.selectedUdid = connectedDev.udid;
       void syncCurrentDeviceAppsAndRefresh(connectedDev.udid, { force: true });
+      state.wirelessInput = "";
+      state.discoveredWireless = state.discoveredWireless.map((d) =>
+        d.addr === trimmed ? { ...d, alreadyConnected: true } : d
+      );
+      setTaskStatus("无线调试已连接", `${connectedDev.model} · ${connectedDev.shortUdid}`, 100, true);
+      showToast(`已无线连接 ${connectedDev.model}（UDID ${connectedDev.shortUdid}）`);
+    } else {
+      setTaskStatus("等待手机确认无线调试授权…", trimmed, 70, false);
+      showToast(`已向 ${trimmed} 发起无线调试连接，请在手机弹窗允许调试（确认后将自动上线）`);
+      window.setTimeout(() => triggerImmediateDeviceRefresh(true), 1500);
+      window.setTimeout(() => triggerImmediateDeviceRefresh(true), 3500);
     }
-    state.wirelessInput = "";
-    setTaskStatus(
-      "无线调试已连接",
-      connectedDev ? `${connectedDev.model} · ${connectedDev.shortUdid}` : trimmed,
-      100,
-      true
-    );
-    showToast(
-      connectedDev
-        ? `已无线连接 ${connectedDev.model}（UDID ${connectedDev.shortUdid}）`
-        : `已连接无线设备 ${trimmed}`
-    );
   } catch (e) {
     setTaskStatus("无线连接失败", String(e), 100, false);
     showToast(String(e));
@@ -232,23 +238,40 @@ export function bindWirelessAndLanEvents(): void {
     state.busyLanScan = true;
     requestRender();
     try {
-      const [wirelessRes, lanRes] = await Promise.allSettled([discoverWirelessHdc(), scanLanPeers()]);
+      const [devsRes, knownRes, wirelessRes, lanRes] = await Promise.allSettled([
+        detectDevices(true),
+        listKnownDevices(),
+        discoverWirelessHdc(),
+        scanLanPeers(),
+      ]);
+      if (devsRes.status === "fulfilled") {
+        state.devices = devsRes.value;
+        if (!state.devices.some((d) => d.udid === state.selectedUdid)) {
+          state.selectedUdid = state.devices[0]?.udid || "";
+        }
+      }
+      if (knownRes.status === "fulfilled") {
+        state.knownDevices = knownRes.value;
+      }
+      if (state.selectedUdid) {
+        void syncCurrentDeviceAppsAndRefresh(state.selectedUdid, { force: true });
+      }
       const wirelessList = wirelessRes.status === "fulfilled" ? wirelessRes.value : [];
       state.discoveredWireless = wirelessList;
       if (lanRes.status === "fulfilled") {
         state.lanStatus = lanRes.value;
       }
+      const onlineDebugCount = state.devices.filter((d) => d.connected).length;
       const newWireless = wirelessList.filter((d) => !d.alreadyConnected).length;
       const lanPeers = state.lanStatus?.peers.length || 0;
-      if (newWireless > 0 || lanPeers > 0) {
-        const parts: string[] = [];
-        if (newWireless > 0) parts.push(`${newWireless} 个无线调试端口`);
-        if (lanPeers > 0) parts.push(`${lanPeers} 台同 Wi-Fi 设备`);
-        showToast(`扫描完成：发现 ${parts.join("、")}`);
-      } else if (wirelessList.length > 0) {
-        showToast(`扫描完成：${wirelessList.length} 个无线调试设备已在线`);
+      const parts: string[] = [];
+      if (onlineDebugCount > 0) parts.push(`${onlineDebugCount} 台调试设备在线`);
+      if (newWireless > 0) parts.push(`${newWireless} 个可连接无线端口`);
+      if (lanPeers > 0) parts.push(`${lanPeers} 台同 Wi-Fi 设备`);
+      if (parts.length > 0) {
+        showToast(`扫描完成：${parts.join("、")}`);
       } else {
-        showToast("扫描完成：暂未发现新设备（可点击右侧二维码图标扫码配对）");
+        showToast("扫描完成：暂未发现设备（USB 请在手机允许调试，或点击右侧「扫码连接」）");
       }
     } catch (e) {
       showToast(`扫描失败：${String(e)}`);
@@ -264,25 +287,7 @@ export function bindWirelessAndLanEvents(): void {
       const addr = btn.dataset.discoverAddr || "";
       if (!addr || state.busyWireless) return;
       state.wirelessInput = addr;
-      state.busyWireless = true;
-      requestRender();
-      try {
-        const devs = await connectWirelessDevice(addr);
-        state.devices = devs;
-        state.knownDevices = await listKnownDevices();
-        if (!state.selectedUdid && devs.length > 0) {
-          state.selectedUdid = devs[0].udid;
-        }
-        showToast(`已连接无线调试设备 ${addr}`);
-        state.discoveredWireless = state.discoveredWireless.map((d) =>
-          d.addr === addr ? { ...d, alreadyConnected: true } : d
-        );
-      } catch (e) {
-        showToast(`无线连接失败：${String(e)}`);
-      } finally {
-        state.busyWireless = false;
-        requestRender();
-      }
+      await doWirelessConnect(addr);
     };
   });
 

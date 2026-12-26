@@ -165,16 +165,14 @@ export function subscribeBackendEvents(): void {
       state.bootstrapLogs = [...state.bootstrapLogs, logLine];
     }
     requestRender();
-    if (ev.ip && ev.ip !== "127.0.0.1") {
+    if (ev.deviceUdid) {
       void initiateLanPinPair({
-        peerIp: ev.ip,
-        peerPort: ev.port || 18997,
+        peerIp: ev.ip || "lan",
+        peerPort: ev.port || 18996,
         deviceUdid: ev.deviceUdid,
         model: ev.model,
         autoFromQr: true,
       });
-    } else {
-      showToast(`已通过调试转发通道发现 ${ev.model}，可直接点击「立即同步」`);
     }
   });
 }
@@ -278,12 +276,15 @@ function isHeavyBusy(): boolean {
 
 function deviceStateFingerprint(): string {
   const devs = state.devices
-    .map((d) => `${d.udid}|${d.connectKey}|${d.connected}|${d.transport}|${d.bootstrapped}|${d.arkdockVersion ?? ""}|${d.model}`)
+    .map(
+      (d) =>
+        `${d.udid}|${d.connectKey}|${d.connected}|${d.transport}|${d.usbKey ?? ""}|${d.wirelessAddr ?? ""}|${d.bootstrapped}|${d.arkdockVersion ?? ""}|${d.arkdockVersionCode ?? 0}|${d.model}`
+    )
     .join(";");
   const known = state.knownDevices
     .map((k) => `${k.udid}|${k.bootstrapped}|${k.lastTransport}|${k.lastWirelessAddr ?? ""}|${k.lastSyncedAt ?? 0}`)
     .join(";");
-  return `${devs}#${known}`;
+  return `${state.devices.length}#${devs}#${known}`;
 }
 
 function discoveredWirelessFingerprint(): string {
@@ -300,6 +301,10 @@ function lanStateFingerprint(): string {
     .map((p) => `${p.deviceUdid}|${p.ip}:${p.port}|${p.paired}|${Boolean(p.hasLanPairKey)}|${p.appVersion ?? ""}|${p.model}`)
     .join(";");
   return `${ls.running}|${ls.lanIp}:${ls.lanPort}#${peers}`;
+}
+
+export function triggerImmediateDeviceRefresh(forceRefresh = true): void {
+  runFastDevicePoll(forceRefresh);
 }
 
 function runFastDevicePoll(forceRefresh = false): void {
@@ -321,11 +326,11 @@ function runFastDevicePoll(forceRefresh = false): void {
         state.selectedUdid && !prevOnlineUdids.has(state.selectedUdid) &&
         state.devices.some((d) => d.udid === state.selectedUdid && d.connected)
       );
-      if (selectionChanged || newlyConnectedActive) {
-        await syncCurrentDeviceAppsAndRefresh(state.selectedUdid || undefined, { force: true });
-      }
       if (nextFp !== prevFp || selectionChanged) {
         requestRender();
+      }
+      if (selectionChanged || newlyConnectedActive) {
+        void syncCurrentDeviceAppsAndRefresh(state.selectedUdid || undefined, { force: true });
       }
     })
     .catch(() => {
@@ -385,8 +390,8 @@ function startBackgroundMonitors(): void {
   // 启动 6 秒后静默检查一次桌面端 GitHub Release 更新（离线/未配置端点时静默忽略）
   window.setTimeout(() => void checkForDesktopUpdate(true), 6000);
 
-  // 第 1 层：每 5 秒轻量 `hdc list targets` 快扫（目标集合未变化时复用后端缓存）
-  window.setInterval(() => runFastDevicePoll(false), 5000);
+  // 第 1 层：每 2.5 秒轻量 `hdc list targets` 快扫（目标集合未变化且已授权时复用后端缓存）
+  window.setInterval(() => runFastDevicePoll(false), 2500);
 
   // 第 2 层：每 12 秒对离线历史无线设备并发 250ms 纯 TCP 探针，通了再 `hdc tconn`
   window.setInterval(() => runKnownWirelessProbe(), 12000);
