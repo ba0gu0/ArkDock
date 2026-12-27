@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": [
+      "resources/toolchains/OpenHarmonyApplication.pem",
+      "resources/mobile/*",
+      "resources/hdc-runtime/*"
+    ]
+  }
+}

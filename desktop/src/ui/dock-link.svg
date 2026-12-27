@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+  <defs>
+    <linearGradient id="bezel" x1=".15" y1="0" x2=".75" y2="1">
+      <stop stop-color="#9FAFCE"/>
+      <stop offset=".32" stop-color="#34527F"/>
+      <stop offset=".9" stop-color="#142B59"/>
+      <stop offset="1" stop-color="#5C7CAA"/>
+    </linearGradient>
+    <linearGradient id="screen" x1=".06" y1="0" x2=".8" y2=".93">
+      <stop stop-color="#BEE4FF"/>
+      <stop offset=".48" stop-color="#639DFF"/>
+      <stop offset="1" stop-color="#335AE5"/>
+    </linearGradient>
+    <linearGradient id="wave" x1=".3" y1="0" x2=".3" y2="1">
+      <stop stop-color="#6EF9F6"/>
+      <stop offset=".48" stop-color="#2FADFF"/>
+      <stop offset="1" stop-color="#285AEE"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#91A6CA"/>
+      <stop offset=".32" stop-color="#EFF8FF"/>
+      <stop offset=".75" stop-color="#BACDEB"/>
+      <stop offset="1" stop-color="#7E92C1"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#284B93" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#4463C0" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="display"><rect width="180" height="112" rx="6"/></clipPath>
+    <clipPath id="phone"><rect width="71" height="138" rx="13"/></clipPath>
+  </defs>
+  <ellipse cx="158" cy="171" rx="154" ry="16" fill="url(#shadow)"/>
+  <g transform="translate(45 39) skewX(-5)">
+    <rect x="-6" y="-6" width="192" height="126" rx="10" fill="url(#bezel)"/>
+    <rect x="-4" y="-4" width="188" height="123" rx="9" fill="#162C53"/>
+    <g clip-path="url(#display)">
+      <path fill="url(#screen)" d="M0 0h180v112H0z"/>
+      <path fill="url(#wave)" d="M-4 66C59 144 84 23 186 18v116H-4Z"/>
+      <path fill="#2653DE" d="M-4 42C42 51 52 114 183 82v32H-4Z"/>
+      <path fill="#153CBC" d="M-4 68Q36 75 120 115H-4Z"/>
+      <path fill="#FFF" opacity=".82" d="M16 14h38a2 2 0 1 1 0 4H16a2 2 0 1 1 0-4"/>
+      <rect x="14" y="24" width="22" height="3" rx="1.5" fill="#FFF" opacity=".58"/>
+    </g>
+  </g>
+  <path d="M16 158h216q-1 9-14 9H30q-12 0-14-9" fill="url(#bezel)"/>
+  <path d="M14 157h220v3q0 4-11 4H25q-11 0-11-4Z" fill="url(#edge)"/>
+  <path d="M103 157h42q0 4-5 4h-32q-5 0-5-4" fill="#94A9CE"/>
+  <g transform="translate(204 26) rotate(8 35 69)">
+    <rect x="-6" y="-5" width="82" height="149" rx="18" fill="url(#bezel)"/>
+    <rect x="-4" y="-4" width="80" height="146" rx="17" fill="#142751"/>
+    <rect x="-3" y="-3" width="78" height="144" rx="16" stroke="#829BBF" fill="none"/>
+    <g clip-path="url(#phone)">
+      <path fill="url(#screen)" d="M0 0h71v138H0z"/>
+      <path fill="url(#wave)" d="M-1 81C33 82 27 44 74 30v110H-1Z"/>
+      <path fill="#2052DF" d="M-1 67C29 85 36 115 74 113v27H-1Z"/>
+      <path fill="#1039C7" d="M-1 88Q17 90 68 140H-1Z"/>
+      <circle cx="35.5" cy="6" r="2.3" fill="#15264B"/>
+      <rect x="24" y="132" width="23" height="2.5" rx="1.25" fill="white"/>
+    </g>
+  </g>
+</svg>

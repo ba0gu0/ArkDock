@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="/src-tauri/icons/icon.svg" />
+  <title>ArkDock 方舟坞 Desktop</title>
+  <style>
+    .arkdock-startup {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 12px;
+      background: #f7f8fa;
+      color: #0f172a;
+      font: 600 17px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .arkdock-startup img { display: block; animation: arkdock-start 210ms ease-out both; }
+    @keyframes arkdock-start {
+      from { opacity: .65; transform: scale(.96); }
+    }
+    @media (prefers-color-scheme: dark) {
+      .arkdock-startup { background: #10131b; color: #f1f5f9; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .arkdock-startup img { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div class="arkdock-startup" role="status">
+      <img src="/src-tauri/icons/icon.svg" width="84" height="84" alt="" />
+      <span>ArkDock 方舟坞</span>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

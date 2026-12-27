@@ -1,0 +1,22 @@
+[package]
+name = "deveco-cert-extractor"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+description = "Cross-platform (macOS/Linux/Windows) Rust library to discover, decrypt, and export DevEco Studio signing certificates and passwords for ArkDock Desktop"
+
+[lib]
+name = "deveco_cert_extractor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deveco-cert-extractor"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hex = "0.4"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

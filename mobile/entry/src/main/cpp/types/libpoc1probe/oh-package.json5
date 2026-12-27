@@ -1,0 +1,6 @@
+{
+  "name": "libpoc1probe.so",
+  "types": "./Index.d.ts",
+  "version": "0.1.0",
+  "description": "PoC-1 native sandbox TCP & interface probe"
+}

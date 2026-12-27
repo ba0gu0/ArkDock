@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ArkDock",
+  "version": "2.0.0-rc.3",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc0MDRFRDREQzA1QkQ3NUIKUldSYjExdkFUZTBFZExHaHBXTlRkL0RZU1pOZEYwQ0pkc1p5and6TExYK3VGQkVyeFV6K2pETk4K",
+      "endpoints": ["https://github.com/ba0gu0/ArkDock/releases/latest/download/latest.json"]
+    }
+  },
+  "identifier": "dev.arkdock.desktop",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ArkDock 方舟坞",
+        "width": 1160,
+        "height": 760,
+        "minWidth": 820,
+        "minHeight": 600,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "macOS": { "minimumSystemVersion": "11.0" },
+    "targets": "all",
+    "fileAssociations": [
+      {
+        "ext": ["hap"],
+        "name": "HarmonyOS Ability Package",
+        "description": "HarmonyOS Application Package (.hap)",
+        "mimeType": "application/vnd.harmonyos.hap",
+        "role": "Viewer",
+        "rank": "Default",
+        "exportedType": {
+          "identifier": "dev.arkdock.harmonyos.hap",
+          "conformsTo": ["public.data", "public.archive"]
+        }
+      }
+    ],
+    "externalBin": [
+      "binaries/arkdock-hapsigner",
+      "binaries/arkdock-core-cli"
+    ],
+    "resources": [
+      "resources/toolchains/OpenHarmonyApplication.pem",
+      "resources/mobile/*",
+      "resources/hdc-runtime/*"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
