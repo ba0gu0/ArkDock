@@ -4,6 +4,7 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
 [![User Guide](https://img.shields.io/badge/文档-新手图文使用指南-0A59F7.svg)](docs/user-guide.md)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1C1C1E.svg)](https://linux.do/)
 
 ![ArkDock 方舟坞双端全景预览](docs/images/showcase/hero-overview.png)
 
@@ -156,6 +157,12 @@ chmod +x scripts/verify_all.sh
 1. **HarmonyOS 任务**（Ubuntu 24.04）：从源码交叉编译 OHOS `arm64-v8a` OpenSSL、原生签名库与 NAPI，构建并校验 `arkdock-mobile-unsigned.hap`。
 2. **三端桌面并行任务**（macOS Apple Silicon / macOS Intel / Windows x64 / Linux x64）：直接从仓内 `desktop/src-tauri/vendor/hdc/` 准备对应平台 `hdc` + `libusb`（零外部 SDK 下载），编译 `arkdock-core-cli` 与原生 `arkdock-hapsigner`，打包同一次运行生成的 HAP，并在隔离环境下实跑 `hdc -v` 与 `arkdock-hapsigner bench-selfsign` 端到端重签验签校验。
 3. **签名与发布任务**（`publish`）：运行仓库单测与资源一致性校验，使用 Actions Secret `TAURI_SIGNING_PRIVATE_KEY` 为 macOS / Windows / Linux 更新包签名、用 `minisign` 复验公钥签名与 `SHA256SUMS`；勾选 `publish=true` 时创建 GitHub Release 并随附件发布 `latest.json`（不向 `main` 分支回写任何文件）。
+
+---
+
+## 社区与友情链接
+
+- [LINUX DO](https://linux.do/) — 新的理想型社区，欢迎在 LINUX DO 交流 ArkDock 使用体验与 HarmonyOS NEXT 开源应用推荐。
 
 ---
 
