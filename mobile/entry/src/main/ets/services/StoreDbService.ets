@@ -4,7 +4,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HuksVault } from '../security/HuksVault';
 import { SyncPayload, SyncStoreAppItem } from '../sync/SyncClient';
 import { ArkDockDb, DbLocalSignRecord, DbManagedAppRow, DbRepoRow, DbStoreAppRow } from '../storage/ArkDockDb';
-import { SourceUpdater } from '../store/SourceUpdater';
+import { isOfficialBuiltinRepoUrl, SourceUpdater } from '../store/SourceUpdater';
+import { githubProject, isHapLink } from '../store/StoreRelease';
+import { isUpdateManifestUrl } from '../store/UpdateManifest';
 import { ManagedApp, RepoItem, StoreApp } from '../model/UiModels';
 import { normalizeVersionStr } from '../utils/VersionUtil';
 
@@ -285,6 +287,44 @@ async function sealSyncedCredentials(
   return sealedCount;
 }
 
+function isDynamicUpdateSourceUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  return isUpdateManifestUrl(trimmed) || Boolean(githubProject(trimmed));
+}
+
+function extractGithubSlugFromReleaseUrl(url: string): string {
+  const trimmed = (url || '').trim();
+  const direct = githubProject(trimmed);
+  if (direct) return direct.toLowerCase();
+  const m = trimmed.match(/^https:\/\/github\.com\/([a-z0-9_-]+)\/([a-z0-9_.-]+)\/releases\/(?:latest\/download|download|tag)\//i);
+  if (!m) return '';
+  const repo = m[2].replace(/\.git$/i, '');
+  return repo && repo !== '.' && repo !== '..' ? `${m[1]}/${repo}`.toLowerCase() : '';
+}
+
+function preserveDynamicSyncUrl(
+  incomingUrl: string,
+  incomingSourceType: string,
+  existing: DbStoreAppRow | undefined,
+  isOfficialRepo: boolean
+): Array<string> {
+  const nextUrl = (incomingUrl || '').trim();
+  const nextType = incomingSourceType || 'arkdock';
+  if (!existing) return [nextUrl, nextType];
+  const prevUrl = (existing.downloadUrl || '').trim();
+  if (!isDynamicUpdateSourceUrl(prevUrl) || isDynamicUpdateSourceUrl(nextUrl)) {
+    return [nextUrl, nextType];
+  }
+  if (!nextUrl || isHapLink(nextUrl)) {
+    const prevSlug = extractGithubSlugFromReleaseUrl(prevUrl);
+    const nextSlug = extractGithubSlugFromReleaseUrl(nextUrl);
+    if (isOfficialRepo || !nextUrl || (prevSlug.length > 0 && prevSlug === nextSlug)) {
+      return [prevUrl, existing.sourceType || nextType];
+    }
+  }
+  return [nextUrl, nextType];
+}
+
 export async function persistSyncedPayloadToStorage(
   payload: SyncPayload | null,
   filesDir: string,
@@ -345,6 +385,11 @@ export async function persistSyncedPayloadToStorage(
   }
   if (payload?.storeApps && payload.storeApps.length > 0) {
     const now = Date.now();
+    const existingRepos = await ArkDockDb.listRepos();
+    const officialRepoIds = new Set<string>(
+      existingRepos.filter((r: DbRepoRow) => isOfficialBuiltinRepoUrl(r.url)).map((r: DbRepoRow) => r.id)
+    );
+    const existingApps = await ArkDockDb.listStoreApps();
     const grouped = new Map<string, Array<DbStoreAppRow>>();
     for (let i = 0; i < payload.storeApps.length; i++) {
       const sa = payload.storeApps[i];
@@ -353,8 +398,18 @@ export async function persistSyncedPayloadToStorage(
       }
       const rid = canonicalIds.get(sa.repoId || '') || sa.repoId || 'pc-sync-repo';
       const safeBundle = sa.bundleName || sa.id || `sync.app.${i}`;
+      const rowId = sa.id || safeBundle;
+      const prev = existingApps.find((a: DbStoreAppRow) =>
+        a.repoId === rid && (a.id === rowId || a.bundleName === safeBundle)
+      );
+      const preserved = preserveDynamicSyncUrl(
+        sa.downloadUrl || '',
+        sa.sourceType || 'arkdock',
+        prev,
+        officialRepoIds.has(rid)
+      );
       const row: DbStoreAppRow = {
-        id: sa.id || safeBundle,
+        id: rowId,
         repoId: rid,
         name: sa.name || safeBundle,
         bundleName: safeBundle,
@@ -365,8 +420,8 @@ export async function persistSyncedPayloadToStorage(
         iconUrl: sa.iconUrl || '',
         highlightsJson: sa.highlights && sa.highlights.length > 0 ? JSON.stringify(sa.highlights) : '',
         screenshotsJson: sa.screenshots && sa.screenshots.length > 0 ? JSON.stringify(sa.screenshots) : '',
-        downloadUrl: sa.downloadUrl || '',
-        sourceType: sa.sourceType || 'arkdock',
+        downloadUrl: preserved[0],
+        sourceType: preserved[1],
         updatedAt: now
       };
       const list = grouped.get(rid) ?? [];

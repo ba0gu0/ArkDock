@@ -562,8 +562,31 @@ HapRewriteResult RewriteHapBundleName(const HapRewriteOptions& opts) {
         uint8_t lfh[30] = {0};
         in.seekg(static_cast<std::streamoff>(src.localHeaderOffset), std::ios::beg);
         in.read(reinterpret_cast<char*>(lfh), 30);
-        if (!in || ReadU32(lfh) != kSigLocalHeader) {
-            result.error = "invalid local file header for entry: " + src.filename;
+        const auto lfhRead = in.gcount();
+        const uint32_t lfhSig = ReadU32(lfh);
+        if (!in || lfhRead != 30 || lfhSig != kSigLocalHeader) {
+            out.close();
+            std::remove(opts.outputHapPath.c_str());
+            char detail[160] = {0};
+            if (!in || lfhRead != 30) {
+                std::snprintf(detail, sizeof(detail),
+                              " [read failed at offset=%u, gcount=%lld, fileSize=%llu]",
+                              src.localHeaderOffset,
+                              static_cast<long long>(lfhRead),
+                              static_cast<unsigned long long>(fileSize));
+            } else if (lfhSig == 0u) {
+                std::snprintf(detail, sizeof(detail),
+                              " [zero-filled/corrupted at offset=%u, got=0x00000000, fileSize=%llu]",
+                              src.localHeaderOffset,
+                              static_cast<unsigned long long>(fileSize));
+            } else {
+                std::snprintf(detail, sizeof(detail),
+                              " [got=0x%08x at offset=%u, fileSize=%llu]",
+                              lfhSig,
+                              src.localHeaderOffset,
+                              static_cast<unsigned long long>(fileSize));
+            }
+            result.error = "invalid local file header for entry: " + src.filename + detail;
             return result;
         }
         uint16_t lfhFnLen = ReadU16(lfh + 26);
@@ -594,6 +617,12 @@ HapRewriteResult RewriteHapBundleName(const HapRewriteOptions& opts) {
             if (src.compSize > 0) {
                 in.seekg(static_cast<std::streamoff>(dataStart), std::ios::beg);
                 in.read(reinterpret_cast<char*>(compData.data()), static_cast<std::streamsize>(src.compSize));
+                if (!in || static_cast<uint64_t>(in.gcount()) != src.compSize) {
+                    out.close();
+                    std::remove(opts.outputHapPath.c_str());
+                    result.error = "read input HAP failed at entry: " + src.filename;
+                    return result;
+                }
             }
             std::vector<uint8_t> plainData;
             if (src.method == kMethodStore) {
@@ -722,6 +751,12 @@ HapRewriteResult RewriteHapBundleName(const HapRewriteOptions& opts) {
             while (remaining > 0) {
                 size_t toRead = static_cast<size_t>(std::min<uint64_t>(remaining, streamBuf.size()));
                 in.read(reinterpret_cast<char*>(streamBuf.data()), static_cast<std::streamsize>(toRead));
+                if (!in || static_cast<size_t>(in.gcount()) != toRead) {
+                    out.close();
+                    std::remove(opts.outputHapPath.c_str());
+                    result.error = "read input HAP failed at entry: " + src.filename;
+                    return result;
+                }
                 out.write(reinterpret_cast<const char*>(streamBuf.data()), static_cast<std::streamsize>(toRead));
                 if (auditStore && needleLen > 0) {
                     std::vector<uint8_t> scanBuf;

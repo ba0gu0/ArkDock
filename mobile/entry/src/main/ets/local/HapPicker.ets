@@ -11,6 +11,72 @@ export interface PickedHapFile {
   error: string;
 }
 
+export interface AtomicCopyResult {
+  ok: boolean;
+  bytes: number;
+  error: string;
+}
+
+export function copyUriToSandboxAtomic(srcUri: string, destPath: string, chunkSize: number): AtomicCopyResult {
+  const tmpPath = `${destPath}.copy.tmp`;
+  let srcFile: fs.File | null = null;
+  let dstFile: fs.File | null = null;
+  let copyOk = false;
+  let totalBytes = 0;
+  try {
+    srcFile = fs.openSync(srcUri, fs.OpenMode.READ_ONLY);
+    let expectedSize = 0;
+    try {
+      expectedSize = fs.statSync(srcFile.fd).size;
+    } catch {
+      expectedSize = 0;
+    }
+    dstFile = fs.openSync(tmpPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    const chunk = new ArrayBuffer(chunkSize);
+    let readLen = fs.readSync(srcFile.fd, chunk);
+    while (readLen > 0) {
+      let written = 0;
+      while (written < readLen) {
+        const slice = written === 0 ? chunk : chunk.slice(written, readLen);
+        const n = fs.writeSync(dstFile.fd, slice, { length: readLen - written });
+        if (n <= 0) {
+          return { ok: false, bytes: totalBytes, error: `写入沙箱文件中断（已写 ${written}/${readLen} B）` };
+        }
+        written += n;
+      }
+      totalBytes += readLen;
+      readLen = fs.readSync(srcFile.fd, chunk);
+    }
+    if (expectedSize > 0 && totalBytes !== expectedSize) {
+      return { ok: false, bytes: totalBytes, error: `文件拷贝不完整（预期 ${expectedSize} B，实拷 ${totalBytes} B）` };
+    }
+    fs.closeSync(srcFile);
+    srcFile = null;
+    fs.closeSync(dstFile);
+    dstFile = null;
+    try {
+      if (fs.accessSync(destPath)) {
+        fs.unlinkSync(destPath);
+      }
+    } catch {}
+    fs.renameSync(tmpPath, destPath);
+    copyOk = true;
+    return { ok: true, bytes: totalBytes, error: '' };
+  } catch (e) {
+    return { ok: false, bytes: totalBytes, error: String(e) };
+  } finally {
+    if (srcFile !== null) {
+      try { fs.closeSync(srcFile); } catch {}
+    }
+    if (dstFile !== null) {
+      try { fs.closeSync(dstFile); } catch {}
+    }
+    if (!copyOk) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
 /**
  * 原生系统文件选择器：调用 @kit.CoreFileKit DocumentViewPicker 选取 .hap 并拷贝至应用沙箱
  */
@@ -35,22 +101,11 @@ export class HapPicker {
         // 目录已存在时忽略
       }
       const destPath = `${destDir}/${safeName}`;
-      const srcFile = fs.openSync(srcUri, fs.OpenMode.READ_ONLY);
-      const dstFile = fs.openSync(destPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      let totalBytes = 0;
-      try {
-        const chunk = new ArrayBuffer(256 * 1024);
-        let readLen = fs.readSync(srcFile.fd, chunk);
-        while (readLen > 0) {
-          fs.writeSync(dstFile.fd, chunk, { length: readLen });
-          totalBytes += readLen;
-          readLen = fs.readSync(srcFile.fd, chunk);
-        }
-      } finally {
-        fs.closeSync(srcFile);
-        fs.closeSync(dstFile);
+      const copied = copyUriToSandboxAtomic(srcUri, destPath, 256 * 1024);
+      if (!copied.ok) {
+        return { ok: false, sandboxPath: '', fileName: '', fileSize: 0, error: copied.error };
       }
-      return { ok: true, sandboxPath: destPath, fileName: safeName, fileSize: totalBytes, error: '' };
+      return { ok: true, sandboxPath: destPath, fileName: safeName, fileSize: copied.bytes, error: '' };
     } catch (e) {
       return { ok: false, sandboxPath: '', fileName: '', fileSize: 0, error: String(e) };
     }

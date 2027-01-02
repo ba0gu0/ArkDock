@@ -56,6 +56,20 @@ pub fn find_latest_p7b_in_dir(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+fn pick_sync_download_url(a: &updater::StoreAppItem) -> String {
+    // 优先同步动态更新源（update.json / GitHub Release 仓库地址），避免缓存的固定版本 .hap 直链锁死手机端检查更新
+    a.update_url
+        .as_deref()
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .or_else(|| {
+            a.resolved_download_url
+                .as_deref()
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
 pub fn build_sync_repos_and_apps(
     device_udid: Option<&str>,
 ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
@@ -80,17 +94,7 @@ pub fn build_sync_repos_and_apps(
     let store_apps = updater::load_all_store_apps(device_udid)
         .into_iter()
         .map(|a| {
-            let dl = a
-                .resolved_download_url
-                .as_deref()
-                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-                .or_else(|| {
-                    a.update_url
-                        .as_deref()
-                        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-                })
-                .unwrap_or("")
-                .to_string();
+            let dl = pick_sync_download_url(&a);
             let ver = a.latest_version.unwrap_or(a.version_name);
             let size_label = if a.size_bytes > 0 {
                 format!("{:.1} MB", (a.size_bytes as f64) / (1024.0 * 1024.0))
@@ -169,5 +173,75 @@ pub fn attach_credential_fields(
         if let Some(v) = deveco_session {
             map.insert("devecoSession".to_string(), v);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_sync_download_url;
+    use crate::updater::StoreAppItem;
+
+    fn sample_app(update_url: Option<&str>, resolved_download_url: Option<&str>) -> StoreAppItem {
+        StoreAppItem {
+            id: "dsh-go".to_string(),
+            name: "dsh-Go".to_string(),
+            category: "AI 助手".to_string(),
+            stars: 0,
+            icon_url: None,
+            original_bundle_name: "ccchimneyyy.dsh.go".to_string(),
+            summary: String::new(),
+            highlights: vec![],
+            screenshots: vec![],
+            source_repo: "ccch1mneyyy/dsh-Go".to_string(),
+            license: "AGPL-3.0".to_string(),
+            version_name: "2.3.0".to_string(),
+            version_code: 1,
+            min_api_version: 26,
+            sign_compatibility: "full".to_string(),
+            has_native_so: true,
+            acl_note: String::new(),
+            changelog: String::new(),
+            sha256: String::new(),
+            size_bytes: 0,
+            repo_name: "Official".to_string(),
+            repo_url: "https://raw.githubusercontent.com/ba0gu0/ArkDock/main/repo/default-source.json".to_string(),
+            update_url: update_url.map(String::from),
+            asset_pattern: None,
+            source_kind: "update.json".to_string(),
+            probe_level: "L2".to_string(),
+            latest_version: Some("2.3.0".to_string()),
+            resolved_download_url: resolved_download_url.map(String::from),
+            resolved_asset_name: Some("dsh-go-2.3.0-ohos-unsigned.hap".to_string()),
+            installed_on_device: false,
+            installed_version: None,
+            has_update: false,
+            upstream_version_no_hap: None,
+            check_status: "ok".to_string(),
+            check_error: None,
+        }
+    }
+
+    #[test]
+    fn sync_download_url_prefers_dynamic_update_url_over_cached_pinned_hap() {
+        let app = sample_app(
+            Some("https://github.com/ccch1mneyyy/dsh-Go/releases/latest/download/update.json"),
+            Some("https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.0/dsh-go-2.3.0-ohos-unsigned.hap"),
+        );
+        assert_eq!(
+            pick_sync_download_url(&app),
+            "https://github.com/ccch1mneyyy/dsh-Go/releases/latest/download/update.json"
+        );
+    }
+
+    #[test]
+    fn sync_download_url_falls_back_to_resolved_url_when_update_url_is_missing_or_local() {
+        let app = sample_app(
+            Some("file:///tmp/local.hap"),
+            Some("https://example.com/app.hap"),
+        );
+        assert_eq!(pick_sync_download_url(&app), "https://example.com/app.hap");
+
+        let local_only = sample_app(Some("file:///tmp/local.hap"), None);
+        assert_eq!(pick_sync_download_url(&local_only), "");
     }
 }

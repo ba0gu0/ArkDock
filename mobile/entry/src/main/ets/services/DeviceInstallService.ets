@@ -318,17 +318,13 @@ export async function executeSignAndInstallHap(params: SignInstallParams): Promi
   }
   if (!signRes.ok) {
     const rawErr = signRes.error || '请先在账号页完成华为 OAuth 登录';
+    const isCorruptedHap = /invalid local file header|zero-filled\/corrupted|entry data truncated|read input HAP failed/.test(rawErr);
     const friendlyErr = rawErr.includes('quota (3/3) reached')
       ? '云端 3 张调试证书已满且与本机 .p12 未配对：请先在「我的 → 电脑端同步」同步私钥，或在「云端调试证书」删除 1 张旧证书'
-      : `端侧自动签名失败: ${rawErr}`;
+      : (isCorruptedHap ? `安装包数据损坏或下载不完整，请重新下载后再试（${rawErr}）` : `端侧自动签名失败: ${rawErr}`);
     return {
-      ok: false,
-      signedOutPath: '',
-      desiredBundleName: desiredBn,
-      installedVersion: '',
-      rateKBps: 0,
-      toastMessage: friendlyErr,
-      refreshHistoryOnly: false
+      ok: false, signedOutPath: '', desiredBundleName: desiredBn, installedVersion: '',
+      rateKBps: 0, toastMessage: friendlyErr, refreshHistoryOnly: false
     };
   }
 

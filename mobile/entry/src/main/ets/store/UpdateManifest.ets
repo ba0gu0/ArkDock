@@ -286,7 +286,9 @@ export async function fetchUpdateManifest(
       const tagged = await fetchReleaseByTag(parsed.fallbackProject, parsed.fallbackTag, true);
       if (tagged.ok) {
         if (parsed.versionHint && isVersion(parsed.versionHint, false)) {
-          return { ok: true, version: parsed.versionHint, downloadUrl: tagged.downloadUrl, sizeLabel: tagged.sizeLabel, error: '' };
+          const cleanHint = parsed.versionHint.split('+')[0].trim();
+          const finalVer = isVersion(cleanHint, false) ? cleanHint : parsed.versionHint;
+          return { ok: true, version: finalVer, downloadUrl: tagged.downloadUrl, sizeLabel: tagged.sizeLabel, error: '' };
         }
         return tagged;
       }

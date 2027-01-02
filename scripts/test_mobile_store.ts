@@ -44,11 +44,16 @@ const http = {
   })
 };
 const db = {
+  isReady: () => true,
   listRepos: async () => repos, listStoreApps: async () => live,
+  upsertRepo: async (r: Repository) => {
+    const idx = repos.findIndex(x => x.id === r.id);
+    if (idx >= 0) repos[idx] = r; else repos.push(r);
+  },
   getSetting: async (k: string, fallback = '') => kvSettings.get(k) ?? fallback,
   setSetting: async (k: string, v: string) => { kvSettings.set(k, v); },
-  replaceRepoApps: async (id: string, rows: CatalogRow[], revision: Repository) => {
-    if (failCommit || !repos.includes(revision)) return false;
+  replaceRepoApps: async (id: string, rows: CatalogRow[], revision?: Repository) => {
+    if (failCommit || (revision && !repos.includes(revision))) return false;
     writes++;
     live = live.filter(row => row.repoId !== id).concat(rows);
     return true;
@@ -74,7 +79,7 @@ const body = files.map(f => file(f + '.ets').replace(/^import [\s\S]*?;\n/gm, ''
   .replace(/^const LOG_.*;$/gm,'').replace(/^export (?:type )?\{.*\}.*$/gm, '').replace(/^export /gm, '')).join('\n');
 let metadata = { ok: true, versionName:'1.1.0', bundleName:'example.app' };
 const api = runInNewContext(transpiler.transformSync(body) +
-  '\n({checkStoreUpdates, refreshStoreCatalog, refreshStoreCatalogDetailed, seedStoreCatalog, githubProject, parseStableRelease, parseWebReleaseAssets, isUpdateManifestUrl, parseUpdateManifest, fetchUpdateManifest, compareVersions, isNewerVersion, isPrereleaseVersion, matchesExpectedHapVersion, formatDownloadSpeed, formatDownloadSize, applyInstalledVersionsToApps, mapDbStoreApp, prepareStoreHapForInstall, SourceUpdater, runDownloadAndInspectStoreApp, storeDownloadUrl, matchesStoreSelection, parseArkDockPreviewManifest, isSelfUpdateNewer, checkArkDockSelfUpdate})', {
+  '\n({checkStoreUpdates, refreshStoreCatalog, refreshStoreCatalogDetailed, seedStoreCatalog, persistSyncedPayloadToStorage, githubProject, parseStableRelease, parseWebReleaseAssets, isUpdateManifestUrl, parseUpdateManifest, fetchUpdateManifest, compareVersions, isNewerVersion, isPrereleaseVersion, matchesExpectedHapVersion, formatDownloadSpeed, formatDownloadSize, applyInstalledVersionsToApps, mapDbStoreApp, prepareStoreHapForInstall, SourceUpdater, runDownloadAndInspectStoreApp, storeDownloadUrl, matchesStoreSelection, parseArkDockPreviewManifest, isSelfUpdateNewer, checkArkDockSelfUpdate})', {
     http, ArkDockDb: db, arkdockNative: nativeCoreStub,
     LanPairCrypto: { constantTimeEqual: (a: string, b: string) => a === b },
     computeFileSha256Hex: async () => '',
@@ -510,5 +515,59 @@ await test('checkStoreUpdates on builtin official repo never fetches remote cata
   assert.equal(requests.includes(OFFICIAL_REMOTE_URL), false);
   assert.equal(requests.every((u: string) => u.includes(target.sourceRepo)), true);
   assert.equal(requests.length, 2);
+});
+await test('dsh-Go v2.4.0 update.json (lowercase page, apk-only assets) resolves release .hap without +build suffix, and sync never clobbers dynamic URL', async () => {
+  repos.push({ ...repo, id: 'official-arkdock', url: OFFICIAL_REMOTE_URL });
+  await api.seedStoreCatalog();
+  const dshRowBefore = live.find((r: CatalogRow & { id?: string }) => r.id === 'dsh-go') as CatalogRow & { id: string; downloadUrl: string };
+  assert.ok(dshRowBefore);
+  const dshManifestUrl = 'https://github.com/ccch1mneyyy/dsh-Go/releases/latest/download/update.json';
+  assert.equal(dshRowBefore.downloadUrl, dshManifestUrl);
+
+  // 1. Desktop sync sending a cached pinned v2.3.0 .hap URL must NOT overwrite existing dynamic update.json URL
+  await api.persistSyncedPayloadToStorage({
+    repos: [{ id: 'pc-repo-0', name: 'Official', url: OFFICIAL_REMOTE_URL, repoType: 'arkdock' }],
+    storeApps: [{
+      id: 'dsh-go',
+      repoId: 'pc-repo-0',
+      name: 'dsh-Go',
+      bundleName: 'ccchimneyyy.dsh.go',
+      version: '2.3.0',
+      downloadUrl: 'https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.0/dsh-go-2.3.0-ohos-unsigned.hap',
+      sourceType: 'update.json'
+    }]
+  }, '', '', '', false, false);
+  const dshRowAfterSync = live.find((r: CatalogRow & { id?: string }) => r.id === 'dsh-go') as CatalogRow & { downloadUrl: string };
+  assert.equal(dshRowAfterSync.downloadUrl, dshManifestUrl);
+
+  // 2. If DB was already clobbered by an older desktop sync, seedStoreCatalog repairs it back to update.json even when updatedAt is current
+  dshRowAfterSync.downloadUrl = 'https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.3.0/dsh-go-2.3.0-ohos-unsigned.hap';
+  await api.seedStoreCatalog();
+  const dshRowRepaired = live.find((r: CatalogRow & { id?: string }) => r.id === 'dsh-go') as CatalogRow & { downloadUrl: string };
+  assert.equal(dshRowRepaired.downloadUrl, dshManifestUrl);
+
+  // 3. Checking updates against dsh-Go v2.4.0 update.json (lowercase page slug + apk-only assets) picks v2.4.0 .hap from expanded_assets
+  const hap240 = 'https://github.com/ccch1mneyyy/dsh-Go/releases/download/v2.4.0/dsh-go-2.4.0-ohos-unsigned.hap';
+  routes.set(dshManifestUrl, JSON.stringify({
+    schema: 1,
+    version: '2.4.0+101012312',
+    tag: 'v2.4.0',
+    page: 'https://github.com/ccch1mneyyy/dsh-go/releases/tag/v2.4.0',
+    assets: { arm64: { name: 'dsh-go-2.4.0-arm64.apk', size: 294728064 } }
+  }));
+  routes.set('https://github.com/ccch1mneyyy/dsh-go/releases/expanded_assets/v2.4.0',
+    '<ul><li><a href="/ccch1mneyyy/dsh-Go/releases/download/v2.4.0/dsh-go-2.4.0-ohos-unsigned.hap">hap</a></li></ul>');
+  const checked = await api.checkStoreUpdates([{
+    id: 'dsh-go',
+    name: 'dsh-Go',
+    version: 'v2.3.0',
+    bundleName: 'ccchimneyyy.dsh.go',
+    downloadUrl: dshRowRepaired.downloadUrl,
+    repoId: 'official-arkdock',
+    installedVersion: '2.3.0'
+  }], noop);
+  assert.equal(checked.apps[0].hasUpdate, true);
+  assert.equal(checked.apps[0].checkedVersion, '2.4.0');
+  assert.equal(checked.apps[0].checkedUrl, hap240);
 });
 console.log(passed,'mobile store regression cases passed');

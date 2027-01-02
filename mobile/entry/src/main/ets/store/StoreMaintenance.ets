@@ -100,6 +100,11 @@ function matchesBuiltin(row: DbStoreAppRow, old: DbStoreAppRow): boolean {
     (old.sourceType === 'GitHub Release' && old.downloadUrl.startsWith(prefix));
 }
 
+function isDynamicSourceUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  return isUpdateManifestUrl(trimmed) || Boolean(githubProject(trimmed));
+}
+
 export async function seedStoreCatalog(): Promise<void> {
   const repos = await ArkDockDb.listRepos();
   const local = repos.find((r: DbRepoRow) => isOfficialBuiltinRepoUrl(r.url) && r.enabled);
@@ -111,12 +116,44 @@ export async function seedStoreCatalog(): Promise<void> {
   const bundledUpdatedAt = bundled.catalogUpdatedAt ?? 0;
   const syncedUpdatedAt = Number(await ArkDockDb.getSetting(SETTING_OFFICIAL_CATALOG_UPDATED_AT, '0')) || 0;
   if (existingBuiltin.length > 0 && syncedUpdatedAt > 0 && syncedUpdatedAt >= bundledUpdatedAt) {
+    // 若旧版桌面同步曾把官方源条目的动态更新源覆盖成固定版本 .hap 直链，仅原地修复这些 URL，不回退较新目录
+    let repairedCount = 0;
+    const repairedRows: Array<DbStoreAppRow> = existingBuiltin.map((cur: DbStoreAppRow): DbStoreAppRow => {
+      if (isDynamicSourceUrl(cur.downloadUrl)) {
+        return cur;
+      }
+      const ref = bundled.apps.find((b: DbStoreAppRow) => b.id === cur.id && b.bundleName === cur.bundleName);
+      if (ref && isDynamicSourceUrl(ref.downloadUrl)) {
+        repairedCount++;
+        return {
+          id: cur.id,
+          repoId: cur.repoId,
+          name: cur.name,
+          bundleName: cur.bundleName,
+          version: cur.version,
+          sizeLabel: cur.sizeLabel,
+          category: cur.category,
+          description: cur.description,
+          iconUrl: cur.iconUrl,
+          highlightsJson: cur.highlightsJson,
+          screenshotsJson: cur.screenshotsJson,
+          downloadUrl: ref.downloadUrl,
+          sourceType: ref.sourceType,
+          updatedAt: cur.updatedAt
+        };
+      }
+      return cur;
+    });
+    if (repairedCount > 0) {
+      await ArkDockDb.replaceRepoApps(local.id, repairedRows, local);
+    }
     return;
   }
   const sameCatalog = existingBuiltin.length === bundled.apps.length &&
     bundled.apps.every((row: DbStoreAppRow, idx: number) =>
       existingBuiltin[idx] && existingBuiltin[idx].id === row.id &&
       existingBuiltin[idx].bundleName === row.bundleName &&
+      (existingBuiltin[idx].downloadUrl || '') === (row.downloadUrl || '') &&
       (existingBuiltin[idx].iconUrl || '') === (row.iconUrl || '') &&
       (existingBuiltin[idx].highlightsJson || '') === (row.highlightsJson || '') &&
       (existingBuiltin[idx].screenshotsJson || '') === (row.screenshotsJson || ''));
@@ -131,13 +168,17 @@ export async function seedStoreCatalog(): Promise<void> {
     const row = bundled.apps[i];
     const cachedSelf = existingBuiltin.find((a: DbStoreAppRow) => a.id === row.id && a.bundleName === row.bundleName);
     if (cachedSelf) {
-      preserveMetadata(row, cachedSelf);
+      if (compareVersions(cachedSelf.version, row.version) > 0) {
+        preserveMetadata(row, cachedSelf);
+      }
       continue;
     }
     const old = apps.find((a: DbStoreAppRow) => !repos.some((r: DbRepoRow) => r.id === a.repoId) &&
       matchesBuiltin(row, a));
     if (old) {
-      preserveMetadata(row, old);
+      if (compareVersions(old.version, row.version) > 0) {
+        preserveMetadata(row, old);
+      }
       migrated.push(old);
     }
   }

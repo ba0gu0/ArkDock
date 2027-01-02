@@ -2,6 +2,7 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { systemShare } from '@kit.ShareKit';
+import { copyUriToSandboxAtomic } from '../local/HapPicker';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -206,18 +207,10 @@ export default class EntryAbility extends UIAbility {
         // ignore if already exists
       }
       const destPath = `${destDir}/${safeName}`;
-      const srcFile = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-      const dstFile = fs.openSync(destPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      try {
-        const chunk = new ArrayBuffer(256 * 1024);
-        let readLen = fs.readSync(srcFile.fd, chunk);
-        while (readLen > 0) {
-          fs.writeSync(dstFile.fd, chunk, { length: readLen });
-          readLen = fs.readSync(srcFile.fd, chunk);
-        }
-      } finally {
-        fs.closeSync(srcFile);
-        fs.closeSync(dstFile);
+      const copied = copyUriToSandboxAtomic(uri, destPath, 256 * 1024);
+      if (!copied.ok) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'stageIncomingHapUri copy failed: %{public}s', copied.error);
+        return;
       }
       const prevSeq = AppStorage.get<number>('incomingHapSeq') ?? 0;
       AppStorage.setOrCreate('incomingHapPath', destPath);

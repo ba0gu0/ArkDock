@@ -289,7 +289,14 @@ pub fn probe_json_source(
                 {
                     cands.sort_by(|a, b| b.score.cmp(&a.score));
                     if let Some(best) = cands.first().cloned() {
-                        let ver = if version_hint != "latest" { version_hint } else { tag_name.clone() };
+                        let raw_ver = if version_hint != "latest" { version_hint } else { tag_name.clone() };
+                        let ver = raw_ver
+                            .split('+')
+                            .next()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&raw_ver)
+                            .to_string();
                         let has_update = installed_version
                             .map(|cur| is_newer_version(&ver, cur))
                             .unwrap_or(true);
